@@ -9,6 +9,7 @@ import pytest
 
 from claude_rig import (
     HARNESS,
+    PROMPT,
     WORKSPACE,
     ORCHESTRATOR,
     OTHER_WORKER,
@@ -155,6 +156,32 @@ def test_a_subagent_whose_start_hook_never_ran_is_unattributed(rig: Rig) -> None
     rig.open_turn()
     rig.fire(dispatch("toolu_d"))
     _assert_unattributed(rig)
+
+
+def test_a_turn_whose_prompt_hook_was_cut_short_is_fail_closed(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A UserPromptSubmit hook killed while start-session runs (a timeout) must not leave the
+    orchestrator ungoverned; the next prompt opens the turn."""
+    run_function = rig.runner.run_function
+
+    def cut_short(function: str, inquiry: dict) -> dict:
+        if function == "start-session":
+            raise KeyboardInterrupt
+        return run_function(function, inquiry)
+
+    monkeypatch.setattr(rig.runner, "run_function", cut_short)
+    with pytest.raises(KeyboardInterrupt):
+        rig.fire(main_thread("UserPromptSubmit", prompt_id=PROMPT, prompt="go"))
+    record = rig.tracker.read(SESSION)
+    assert record is not None and not record.registered
+    denied = rig.fire(main_thread("PreToolUse", tool_name="Write", tool_use_id="toolu_w",
+                                  tool_input={"file_path": f"{WORKSPACE}/notes/x.md",
+                                              "content": "x"}))
+    assert _denied(denied) and "cut short" in _specific(denied)["permissionDecisionReason"]
+    monkeypatch.setattr(rig.runner, "run_function", run_function)
+    rig.fire(main_thread("UserPromptSubmit", prompt_id="again", prompt="go"))
+    assert rig.tracker.read(SESSION).registered
 
 
 def test_a_registered_worker_without_its_record_is_unattributed(rig: Rig) -> None:

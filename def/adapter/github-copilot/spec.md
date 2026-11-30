@@ -268,9 +268,11 @@ own permission flow still applies to what the harness lets through.
   session whose action opened it"), so it is never a root turn: H0 passes with a diagnostic
   and the agent stays ungoverned (H1 answered `not-applicable` for it, or never fired; an
   H1 error leaves an unregistered step record instead, so H0 never reaches this case).
-- **Effect:** on the first firing with no record, run `start-session --agent <slug>
-  --session-id <sessionId>-t<timestamp>`. On `started`, write the record. On
-  `not-applicable` (not an orchestrator per the framework), write nothing and pass. On any
+- **Effect:** on the first firing with no record, write an UNREGISTERED record ("the turn
+  was not opened"), then run `start-session --agent <slug> --session-id
+  <sessionId>-t<timestamp>`: a firing cut short there (a hook timeout) leaves the session
+  fail closed, never ungoverned. On `started`, write the record. On `not-applicable` (not an
+  orchestrator per the framework), delete it and pass. On any
   other answer (an error report, or no report) write an UNREGISTERED record carrying the
   failure: the session is not ungoverned, its writes and dispatches are denied (see
   *Unregistered sessions*), and the next prompt firing retries the registration.

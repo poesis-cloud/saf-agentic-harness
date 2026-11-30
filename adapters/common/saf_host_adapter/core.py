@@ -133,6 +133,7 @@ _PASSING_STEP = frozenset({"pass", _NOT_APPLICABLE})
 _UNGOVERNED_OUTCOMES = frozenset({_NOT_APPLICABLE, WORKER_UNGOVERNED})
 _AGENT_INVOCABLE_FUNCTIONS = frozenset({"resolve-step", "resolve-step-model"})
 PLUGIN_UPDATED = "the plugin was updated; start a new session"
+_TURN_OPENING = "the turn was not opened: its prompt hook was cut short; send the prompt again"
 UNATTRIBUTED = (
     "its start was not attributed to a dispatch the harness let through: the dispatch "
     "expired or was never seen, or the subagent start hook failed"
@@ -361,6 +362,20 @@ class Adapter:
     def _register_turn(self, hook: HookInput, host_id: str) -> SessionRecord | None:
         stamp = hook.timestamp or str(time.time_ns() // 1_000_000)
         session_id = f"{host_id}{_TURN_MARKER}{sanitize_identifier(stamp)}"
+        parent = hook.raw_parent_host_session_id
+        record = SessionRecord(
+            session_id=session_id,
+            agent=str(hook.turn_agent),
+            origin=TURN_ORIGIN,
+            parent_host_id=sanitize_identifier(parent) if parent else None,
+            registration_failure=_TURN_OPENING,
+            workspace=self._workspace_dir,
+            harness_version=self._harness_version,
+        )
+        # Recorded unregistered before the harness call: a hook cut short (a timeout, which
+        # the host does not block on) leaves the turn fail closed, never ungoverned. The
+        # next prompt registers it again.
+        self._tracker.write(host_id, record)
         report = self._run_safely(
             "start-session",
             {"agent": hook.turn_agent, "sessionId": session_id, "parentSessionId": None},
@@ -368,19 +383,10 @@ class Adapter:
         if report is not None and read_status(report) == _NOT_APPLICABLE:
             self._tracker.delete(host_id)
             return None
-        parent = hook.raw_parent_host_session_id
         self._tracker.clear_ignored_returns(host_id)
         if self._host.correlate_dispatches and hook.root_host_id:
             self._tracker.clear_pending_dispatches(hook.root_host_id)
-        record = SessionRecord(
-            session_id=session_id,
-            agent=str(hook.turn_agent),
-            origin=TURN_ORIGIN,
-            parent_host_id=sanitize_identifier(parent) if parent else None,
-            registration_failure=self._registration_failure(report),
-            workspace=self._workspace_dir,
-            harness_version=self._harness_version,
-        )
+        record = replace(record, registration_failure=self._registration_failure(report))
         self._tracker.write(host_id, record)
         return record
 

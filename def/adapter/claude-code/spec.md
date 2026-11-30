@@ -102,7 +102,10 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
 - **Turn session (H0):** `<session_id>-t<prompt_id>`, opened at `UserPromptSubmit` for the agent
   the payload names (`hostTurnAgentKeys: [agent_type]`, namespace stripped). No agent-scoped
   hook is needed (host fact 4): a conversation with no selected agent, or whose agent is not a
-  framework agent (`start-session` answers `not-applicable`), stays ungoverned.
+  framework agent (`start-session` answers `not-applicable`), stays ungoverned. The turn is
+  recorded unregistered before `start-session` runs, so a prompt hook cut short (a timeout,
+  which the host does not block on) leaves the orchestrator fail closed until its next prompt,
+  never ungoverned.
 - **Stops are not ends (host fact 7).** A stop only marks the session *stopped*
   (`defer_stop_closure`); the session stays governed, so an agent whose stop another hook vetoed
   keeps working under the harness. It ends when its end is certain: a worker at its dispatch's
