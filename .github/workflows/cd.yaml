@@ -185,18 +185,34 @@ jobs:
                       || contains(github.ref_name, '-rc') }}
 
     plugin-branch:
-        # The plugin at the root of the orphan branch `copilot-plugin`, one commit per release
-        # (its parent is the previous release's), tagged `plugin-v<version>`.
-        name: Publish the plugin branch
+        # Each host's plugin at the root of its orphan branch, one commit per release (its
+        # parent is the previous release's), tagged `<tag prefix><version>`: the Copilot plugin
+        # on `copilot-plugin` (`plugin-v<version>`), the Claude Code plugin on `claude-plugin`
+        # (`claude-plugin-v<version>`).
+        name: Publish the ${{ matrix.title }} branch
         needs: package
         if: startsWith(github.ref, 'refs/tags/v')
         runs-on: ubuntu-latest
         timeout-minutes: 10
         permissions:
             contents: write
-        outputs:
-            sha: ${{ steps.commit.outputs.sha }}
-            ref: ${{ steps.commit.outputs.ref }}
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - title: plugin
+                      artifact: harness-plugin
+                      branch: copilot-plugin
+                      tag-prefix: plugin-v
+                      message: Harness plugin
+                      executables: ""
+                    - title: Claude Code plugin
+                      artifact: harness-claude-plugin
+                      branch: claude-plugin
+                      tag-prefix: claude-plugin-v
+                      message: Harness Claude Code plugin
+                      # upload-artifact drops the executable bit: restore it on the shim.
+                      executables: bin/saf-hook.sh
         steps:
             - name: Checkout
               uses: actions/checkout@v4
@@ -206,85 +222,40 @@ jobs:
             - name: Download the plugin
               uses: actions/download-artifact@v4
               with:
-                  name: harness-plugin
-                  path: ${{ runner.temp }}/plugin
+                  name: ${{ matrix.artifact }}
+                  path: ${{ runner.temp }}/${{ matrix.artifact }}
 
             - name: Commit and tag the plugin
-              id: commit
               env:
                   VERSION: ${{ needs.package.outputs.version }}
+                  PLUGIN: ${{ runner.temp }}/${{ matrix.artifact }}
+                  BRANCH: ${{ matrix.branch }}
+                  REF: ${{ matrix.tag-prefix }}${{ needs.package.outputs.version }}
+                  MESSAGE: ${{ matrix.message }}
+                  EXECUTABLES: ${{ matrix.executables }}
               run: |
-                  REF="plugin-v${VERSION}"
                   git config user.name "github-actions[bot]"
                   git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-                  export GIT_INDEX_FILE="$RUNNER_TEMP/plugin.index"
-                  git --work-tree="$RUNNER_TEMP/plugin" add --all .
+                  export GIT_INDEX_FILE="$RUNNER_TEMP/${BRANCH}.index"
+                  for EXECUTABLE in $EXECUTABLES; do
+                      chmod +x "$PLUGIN/$EXECUTABLE"
+                  done
+                  git --work-tree="$PLUGIN" add --all .
                   TREE="$(git write-tree)"
                   PARENT=""
-                  if git fetch --quiet origin copilot-plugin; then
+                  if git fetch --quiet origin "$BRANCH"; then
                       PARENT="-p $(git rev-parse FETCH_HEAD)"
                   fi
                   # shellcheck disable=SC2086
-                  SHA="$(git commit-tree "$TREE" $PARENT -m "Harness plugin ${VERSION} (from ${GITHUB_SHA})")"
-                  git tag -a "$REF" "$SHA" -m "Harness plugin ${VERSION}"
-                  git push origin "${SHA}:refs/heads/copilot-plugin" "refs/tags/${REF}"
-                  echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
-                  echo "ref=${REF}" >> "$GITHUB_OUTPUT"
-
-    claude-plugin-branch:
-        # The Claude Code plugin at the root of the orphan branch `claude-plugin`, one commit
-        # per release (its parent is the previous release's), tagged `claude-plugin-v<version>`.
-        name: Publish the Claude Code plugin branch
-        needs: package
-        if: startsWith(github.ref, 'refs/tags/v')
-        runs-on: ubuntu-latest
-        timeout-minutes: 10
-        permissions:
-            contents: write
-        outputs:
-            sha: ${{ steps.commit.outputs.sha }}
-            ref: ${{ steps.commit.outputs.ref }}
-        steps:
-            - name: Checkout
-              uses: actions/checkout@v4
-              with:
-                  fetch-depth: 0
-
-            - name: Download the plugin
-              uses: actions/download-artifact@v4
-              with:
-                  name: harness-claude-plugin
-                  path: ${{ runner.temp }}/claude-plugin
-
-            - name: Commit and tag the plugin
-              id: commit
-              env:
-                  VERSION: ${{ needs.package.outputs.version }}
-              run: |
-                  REF="claude-plugin-v${VERSION}"
-                  git config user.name "github-actions[bot]"
-                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-                  export GIT_INDEX_FILE="$RUNNER_TEMP/claude-plugin.index"
-                  # upload-artifact drops the executable bit: restore it on the shim.
-                  chmod +x "$RUNNER_TEMP/claude-plugin/bin/saf-hook.sh"
-                  git --work-tree="$RUNNER_TEMP/claude-plugin" add --all .
-                  TREE="$(git write-tree)"
-                  PARENT=""
-                  if git fetch --quiet origin claude-plugin; then
-                      PARENT="-p $(git rev-parse FETCH_HEAD)"
-                  fi
-                  # shellcheck disable=SC2086
-                  SHA="$(git commit-tree "$TREE" $PARENT -m "Harness Claude Code plugin ${VERSION} (from ${GITHUB_SHA})")"
-                  git tag -a "$REF" "$SHA" -m "Harness Claude Code plugin ${VERSION}"
-                  git push origin "${SHA}:refs/heads/claude-plugin" "refs/tags/${REF}"
-                  echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
-                  echo "ref=${REF}" >> "$GITHUB_OUTPUT"
+                  SHA="$(git commit-tree "$TREE" $PARENT -m "${MESSAGE} ${VERSION} (from ${GITHUB_SHA})")"
+                  git tag -a "$REF" "$SHA" -m "${MESSAGE} ${VERSION}"
+                  git push origin "${SHA}:refs/heads/${BRANCH}" "refs/tags/${REF}"
 
     marketplace:
         # A PR on the marketplace catalogue branch of the release's channel, merging once
         # its validation passes. Credentials: a GitHub App installed on saf-marketplace only.
         name: Bump the marketplace entry
-        needs: [package, plugin-branch, claude-plugin-branch]
+        needs: [package, plugin-branch]
         if: startsWith(github.ref, 'refs/tags/v')
         runs-on: ubuntu-latest
         timeout-minutes: 10
@@ -328,6 +299,25 @@ jobs:
                   path: harness
                   sparse-checkout: .github/scripts
 
+            - name: Resolve the published plugin commits
+              if: steps.credentials.outputs.enabled == 'true'
+              id: plugins
+              working-directory: harness
+              env:
+                  VERSION: ${{ needs.package.outputs.version }}
+              # The plugin-branch legs tagged them: each tag names its plugin commit.
+              run: |
+                  for PREFIX in plugin-v claude-plugin-v; do
+                      REF="${PREFIX}${VERSION}"
+                      SHA="$(git ls-remote origin "refs/tags/${REF}^{}" | cut -f1)"
+                      if [ -z "$SHA" ]; then
+                          echo "::error::the tag ${REF} was not published"
+                          exit 1
+                      fi
+                      echo "${PREFIX%-v}-ref=${REF}" >> "$GITHUB_OUTPUT"
+                      echo "${PREFIX%-v}-sha=${SHA}" >> "$GITHUB_OUTPUT"
+                  done
+
             - name: Checkout the marketplace
               if: steps.credentials.outputs.enabled == 'true'
               uses: actions/checkout@v4
@@ -343,10 +333,10 @@ jobs:
               env:
                   GH_TOKEN: ${{ steps.token.outputs.token }}
                   VERSION: ${{ needs.package.outputs.version }}
-                  REF: ${{ needs.plugin-branch.outputs.ref }}
-                  SHA: ${{ needs.plugin-branch.outputs.sha }}
-                  CLAUDE_REF: ${{ needs.claude-plugin-branch.outputs.ref }}
-                  CLAUDE_SHA: ${{ needs.claude-plugin-branch.outputs.sha }}
+                  REF: ${{ steps.plugins.outputs.plugin-ref }}
+                  SHA: ${{ steps.plugins.outputs.plugin-sha }}
+                  CLAUDE_REF: ${{ steps.plugins.outputs.claude-plugin-ref }}
+                  CLAUDE_SHA: ${{ steps.plugins.outputs.claude-plugin-sha }}
                   BASE: ${{ steps.channel.outputs.branch }}
                   MARKETPLACE: ${{ steps.channel.outputs.name }}
               run: |

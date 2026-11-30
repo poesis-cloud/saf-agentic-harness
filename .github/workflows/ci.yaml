@@ -2,9 +2,10 @@
 # CI baseline for saf-agentic-harness.
 #
 # The gate is `make verify` — the SAME entry point the inner dev loop uses, so a green
-# CI and a green desk mean the same thing. CI also renders the harness plugin, bootstraps it
-# from its hash-locked lock on every supported OS, validates its manifest against the
-# official Agent Plugins schema, and installs it with the Copilot CLI.
+# CI and a green desk mean the same thing. CI also renders each host's harness plugin,
+# bootstraps it from its hash-locked lock on every supported OS, validates the Copilot
+# manifest against the official Agent Plugins schema and installs it with the Copilot CLI,
+# and validates the Claude Code plugin with Claude Code.
 
 name: ci
 
@@ -61,10 +62,11 @@ jobs:
               run: python -m pytest -p no:cacheprovider tests -q
 
     plugin-bootstrap:
-        # The harness plugin bootstraps from its hash-locked lock on every supported OS and on
-        # the oldest and newest supported Python (adapter spec, Plugin mode). Python 3.10
-        # provisions with pip, 3.13 with uv.
-        name: Plugin bootstrap (${{ matrix.os }}, Python ${{ matrix.python-version }})
+        # Each host's harness plugin bootstraps from its hash-locked lock on every supported OS
+        # and on the oldest and newest supported Python (adapter spec, Plugin mode), and runs a
+        # governed session through its rendered hook command strings. Python 3.10 provisions
+        # with pip, 3.13 with uv. The Copilot plugin also runs the offline plugin-mode suite.
+        name: Plugin bootstrap (${{ matrix.os }}, Python ${{ matrix.python-version }}${{ matrix.host == 'claude-code' && ', Claude Code' || '' }})
         runs-on: ${{ matrix.os }}
         timeout-minutes: 25
         strategy:
@@ -72,6 +74,7 @@ jobs:
             matrix:
                 os: [ubuntu-latest, macos-latest, windows-latest]
                 python-version: ["3.10", "3.13"]
+                host: [github-copilot, claude-code]
         steps:
             - name: Checkout
               uses: actions/checkout@v4
@@ -85,7 +88,7 @@ jobs:
               run: python -m pip install --quiet -r requirements-dev.txt uv
 
             - name: Render the plugin with its lock
-              run: python adapters/github-copilot/render_plugin.py --dest build/plugin
+              run: python adapters/${{ matrix.host }}/render_plugin.py --dest build/plugin
 
             - name: Provision with pip (uv off PATH)
               if: matrix.python-version == '3.10'
@@ -95,9 +98,10 @@ jobs:
               env:
                   SAF_PLUGIN_BOOTSTRAP_ROOT: build/plugin
                   PYTHONDONTWRITEBYTECODE: "1"
-                  # Windows: the shim tries `py -3` first; make it the matrix interpreter.
+                  # Windows: the Copilot shim tries `py -3` first; make it the matrix interpreter.
                   PY_PYTHON3: ${{ matrix.python-version }}
-              run: python -m pytest -p no:cacheprovider tests/functional/plugin -q
+                  SUITE: ${{ matrix.host == 'claude-code' && 'tests/functional/plugin/test_claude_code_plugin_bootstrap.py' || 'tests/functional/plugin' }}
+              run: python -m pytest -p no:cacheprovider ${{ env.SUITE }} -q
 
     plugin-manifest:
         name: Plugin manifest and install
