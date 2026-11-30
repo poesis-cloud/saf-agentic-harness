@@ -8,7 +8,9 @@ failure it reports:
 - the plugin launcher runs the adapter, which runs harness commands, each in a process group
   of its own: a firing the launcher denies for lack of time must not leave a harness command
   running behind the denial. The launcher asks the adapter to stop first (SIGTERM, on POSIX);
-  the adapter unwinds (`unwind_on_sigterm`) and stops its harness command's tree itself.
+  the adapter unwinds (`unwind_on_sigterm`) and stops its harness command's tree itself. The
+  adapter stays in the launcher's process group (`group=False`), so a host cancelling the
+  hook's process group still reaches it.
 
 Windows stops a tree by parentage (`taskkill /T`), which reaches every descendant whatever its
 process group.
@@ -35,19 +37,23 @@ def run_tree(
     timeout: float | None = None,
     grace: float = 0.0,
     text: bool = False,
+    group: bool = True,
 ) -> subprocess.CompletedProcess[Any]:
-    """Run `argv` in a process group of its own (POSIX: its own session) and answer its
-    outcome.
+    """Run `argv` and answer its outcome.
 
     Past `timeout` seconds, or on any exception (a signal unwinding this process included),
     it is stopped with its whole tree (`stop_tree`, with `grace`) before the exception is
     raised; a `TimeoutExpired` carries what the child wrote. Without `input` the child
     inherits this process's stdin.
+
+    `group`: the child gets a process group of its own (POSIX: its own session), stopped as
+    a whole; else it stays in this process's group, where whoever cancels this process's
+    group reaches it too, and only the child itself is signalled.
     """
     options: dict[str, Any] = {}
-    if os.name == "nt":
+    if group and os.name == "nt":
         options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-    else:
+    elif group:
         options["start_new_session"] = True
     if text:
         options.update(text=True, encoding="utf-8", errors="replace")
@@ -62,22 +68,25 @@ def run_tree(
     try:
         stdout, stderr = process.communicate(input, timeout=timeout)
     except subprocess.TimeoutExpired as expired:
-        expired.stdout, expired.stderr = stop_tree(process, grace)
+        expired.stdout, expired.stderr = stop_tree(process, grace, group)
         raise
     except BaseException:
-        stop_tree(process, grace)
+        stop_tree(process, grace, group)
         raise
     return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
 
 
-def stop_tree(process: subprocess.Popen[Any], grace: float = 0.0) -> tuple[Any, Any]:
+def stop_tree(
+    process: subprocess.Popen[Any], grace: float = 0.0, group: bool = True
+) -> tuple[Any, Any]:
     """Stop `process` and every descendant, wait until they are gone, and answer what it wrote.
 
-    On POSIX, with a `grace`, its process group is first asked to stop (SIGTERM) and given
-    that long, so a child that started process groups of its own can stop them; then the
-    group is killed. A SIGTERM to THIS process waits until the tree is stopped: unwinding in
-    the middle would let the tree outlive it.
+    On POSIX, with a `grace`, the process (its process group, when it leads one) is first
+    asked to stop (SIGTERM) and given that long, so a child that started process groups of
+    its own can stop them; then it is killed. A SIGTERM to THIS process waits until the tree
+    is stopped: unwinding in the middle would let the tree outlive it.
     """
+    signal_child = _signal_group if group else _signal_process
     with _sigterm_deferred():
         output: tuple[Any, Any] | None = None
         if os.name == "nt":
@@ -89,19 +98,20 @@ def stop_tree(process: subprocess.Popen[Any], grace: float = 0.0) -> tuple[Any, 
             process.kill()
         else:
             if grace > 0:
-                _signal_group(process.pid, signal.SIGTERM)
+                signal_child(process.pid, signal.SIGTERM)
                 try:
                     output = process.communicate(timeout=grace)
                 except subprocess.TimeoutExpired:
                     pass
-            _signal_group(process.pid, signal.SIGKILL)
+            if output is None or group:
+                signal_child(process.pid, signal.SIGKILL)
         if output is None:
             try:
                 output = process.communicate(timeout=REAP_SECONDS)
             except subprocess.TimeoutExpired:
                 process.kill()
                 output = process.communicate()
-        if os.name != "nt":
+        if group and os.name != "nt":
             deadline = time.monotonic() + REAP_SECONDS
             while time.monotonic() < deadline:
                 try:
@@ -128,6 +138,13 @@ def _unwind(signum: int, _frame: Any) -> None:
 def _signal_group(group: int, signum: int) -> None:
     try:
         os.killpg(group, signum)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _signal_process(pid: int, signum: int) -> None:
+    try:
+        os.kill(pid, signum)
     except (ProcessLookupError, PermissionError):
         pass
 

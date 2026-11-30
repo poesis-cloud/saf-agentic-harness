@@ -683,10 +683,12 @@ class Launcher:
                 python = self.provision(firing.budget)
             else:
                 python = self.runtime_python()
-            require_git(firing.budget)
             if unusable is not None:
                 raise unusable
             if workspace is None:
+                # No marker, so Git is unchecked: an intent in an unmarked folder, or the
+                # session start of any folder, still names a missing or old Git.
+                require_git(firing.budget)
                 return 0  # no governance context, or an intent in an unmarked folder
             framework_root = read_entry(self.framework_entry(registry, workspace.framework))
             if not framework_root or not Path(framework_root).is_dir():
@@ -712,9 +714,10 @@ class Launcher:
         ]
         try:
             # Out of time, the adapter is asked to stop first: it stops a running harness
-            # command with its tree (`processes.unwind_on_sigterm`), then it is killed.
+            # command with its tree (`processes.unwind_on_sigterm`), then it is killed. It
+            # stays in this process group, so a host cancelling the hook reaches it.
             completed = run_tree(command, input=raw, env=self.adapter_environment(),
-                                 timeout=timeout, grace=firing.budget.grace)
+                                 timeout=timeout, grace=firing.budget.grace, group=False)
         except subprocess.TimeoutExpired as late:
             err.write((late.stderr or b"").decode("utf-8", "replace"))
             return self.fail(event, firing.budget.expired(), out, err)

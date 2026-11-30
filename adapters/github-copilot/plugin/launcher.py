@@ -48,6 +48,7 @@ try:
         Launcher,
         OutOfTime,
         Unavailable,
+        find_marker_file,
         read_entry,
         registry_dir,
         safe_id,
@@ -133,17 +134,32 @@ class CopilotLauncher(Launcher):
             environment["PLUGIN_DATA"] = data
         try:
             # Out of time, the routed launcher is asked to stop first, then killed: it stops
-            # its adapter's tree as it unwinds (an older one shares its process group with
-            # its adapter, which the stop reaches too).
+            # its adapter's tree as it unwinds (an older version cannot).
             completed = run_tree(
                 [sys.executable, str(Path(root) / "launcher.py"), *firing.argv],
                 input=firing.raw, env=environment, timeout=firing.budget.left(),
-                grace=firing.budget.grace,
+                grace=firing.budget.grace, group=False,
             )
         except (OutOfTime, subprocess.TimeoutExpired):
-            return self.fail(firing.event, firing.budget.expired(), out, err)
+            # Routing comes before the workspace is resolved: fail closed only where the
+            # session may be governed, as the shims judge it without Git.
+            if self.may_be_governed(firing, registry):
+                return self.fail(firing.event, firing.budget.expired(), out, err)
+            return 0
         return self.relay(firing.event, completed.returncode, completed.stdout,
                           completed.stderr, out, err)
+
+    def may_be_governed(self, firing: Firing, registry: Path) -> bool:
+        """By file tests only, as the shims judge it: the session's folder or an ancestor
+        holds the marker, an orchestrator was selected in it (its intent record), or the
+        adapter recorded the session."""
+        host_id = safe_id(firing.payload.get("sessionId"))
+        folder = Path(str(firing.payload.get("cwd") or os.getcwd()))
+        return (
+            find_marker_file(folder) is not None
+            or (host_id is not None and (registry / "intents" / host_id).is_file())
+            or self.recorded_folder(firing) is not None
+        )
 
     def record(self, firing: Firing, registry: Path) -> Path | None:
         """The host session's version, and at a scoped H0 its intent: written before anything

@@ -169,6 +169,28 @@ def test_each_host_reads_the_timeout_its_rendered_hooks_register(
     assert type(launcher)(tmp_path / "nowhere").registered_timeout(launcher.gating_event) is None
 
 
+@pytest.mark.parametrize("host", HOSTS)
+def test_the_launcher_never_cuts_the_adapter_before_its_own_deadline(
+    host: str, tmp_path: Path, budget_environment: None
+) -> None:
+    """Self review of #51: the launcher reads the rendered hooks, the adapter its
+    `hooks.yaml`. Every rendered timeout must be at least the registered one, so the launcher's
+    cutoff always comes after the adapter's deadline and the adapter denies first."""
+    import yaml
+
+    launcher = LAUNCHERS[host].LAUNCHER
+    root = tmp_path / "plugin"
+    RENDERERS[host].render(root, _lock(tmp_path))
+    rendered = type(launcher)(root)
+    registered = yaml.safe_load(
+        (REPO_ROOT / "adapters" / host / "hooks.yaml").read_text(encoding="utf-8")
+    )["hooks"]
+
+    for event, settings in registered.items():
+        timeout = rendered.registered_timeout(event)
+        assert timeout is not None and timeout >= settings["timeoutSec"], event
+
+
 # Provisioning ----------------------------------------------------------------------------------
 
 
@@ -413,12 +435,14 @@ class _Plugin:
     def adapter_argv(self) -> list[str]:
         return json.loads((self.adapter_dir / "argv.json").read_text(encoding="utf-8"))
 
-    def fire(self, event: str, started: float | None = None) -> tuple[int, str, str, float]:
+    def fire(self, event: str, started: float | None = None,
+             folder: Path | None = None) -> tuple[int, str, str, float]:
+        folder = folder or self.workspace
         if self.host == "github-copilot":
-            payload = {"sessionId": SESSION, "cwd": str(self.workspace),
+            payload = {"sessionId": SESSION, "cwd": str(folder),
                        "toolCalls": [{"id": "c", "name": "bash", "args": {"command": "x"}}]}
         else:
-            payload = {"session_id": SESSION, "cwd": str(self.workspace),
+            payload = {"session_id": SESSION, "cwd": str(folder),
                        "tool_name": "Bash", "tool_input": {"command": "x"}}
         out, err = io.StringIO(), io.StringIO()
         begun = time.monotonic()
@@ -580,6 +604,54 @@ def test_an_adapter_out_of_time_is_stopped_with_its_harness_command(
     assert "ran out of its 5 s budget" in _deny_reason(host, out)
     time.sleep(max(0.0, 6.0 - elapsed))
     assert not (plugin.adapter_dir / "outlived").exists()
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="POSIX process groups")
+@pytest.mark.parametrize("host", HOSTS)
+def test_the_adapter_stays_in_the_launchers_process_group(
+    host: str, tmp_path: Path, budget_environment: None
+) -> None:
+    """Self review of #51: a host cancelling the hook's process group (an interrupt, its own
+    timeout) must still reach the adapter."""
+    plugin = _Plugin(host, tmp_path, 120)
+    (plugin.adapter_dir / "adapter.py").write_text(
+        "import os, sys\nfrom pathlib import Path\nsys.stdin.buffer.read()\n"
+        "Path(sys.argv[0]).with_name('group').write_text(str(os.getpgrp()))\n",
+        encoding="utf-8",
+    )
+
+    assert plugin.fire(plugin.launcher.gating_event)[0] == 0
+
+    assert int((plugin.adapter_dir / "group").read_text(encoding="utf-8")) == os.getpgrp()
+
+
+_HUNG_LAUNCHER = "import sys, time\nsys.stdin.buffer.read()\ntime.sleep(60)\n"
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["workspace", "unmarked-folder"])
+def test_a_hung_routed_version_is_denied_only_where_the_session_may_be_governed(
+    tmp_path: Path, budget_environment: None, marked: bool
+) -> None:
+    """Self review of #51: routing comes before the workspace is resolved; a routed launcher
+    out of time fails closed in a workspace, and passes in an ungoverned folder."""
+    plugin = _Plugin("github-copilot", tmp_path, 5)
+    other = tmp_path / "other-version"
+    other.mkdir()
+    (other / "launcher.py").write_text(_HUNG_LAUNCHER, encoding="utf-8")
+    core.write_entry(plugin.registry / "harness" / "9.9.9" / "root", str(other))
+    core.write_entry(plugin.registry / "sessions" / SESSION, "9.9.9")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    code, out, _, elapsed = plugin.fire(
+        "preToolUse", folder=plugin.workspace if marked else elsewhere
+    )
+
+    assert elapsed < 5.0
+    if marked:
+        assert code == 0 and "ran out of its 5 s budget" in _deny_reason("github-copilot", out)
+    else:
+        assert (code, out) == (0, "")
 
 
 @pytest.mark.skipif(IS_WINDOWS, reason="a stand-in git is a POSIX shell script")
