@@ -157,6 +157,33 @@ def test_a_subagent_whose_start_hook_never_ran_is_unattributed(rig: Rig) -> None
     _assert_unattributed(rig)
 
 
+def test_a_registered_worker_without_its_record_is_unattributed(rig: Rig) -> None:
+    """Copilot review of #42: only an explicit ungoverned outcome exempts a recordless
+    subagent; a registered outcome whose record is missing stays fail closed."""
+    rig.open_turn()
+    rig.open_step()
+    assert rig.tracker.worker_outcome(SESSION, WORKER) == "registered"
+    rig.tracker.delete(WORKER)
+    _assert_unattributed(rig)
+
+
+def test_h1_writes_the_workers_record_before_resolving_its_context(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A SubagentStart cut short while the step context resolves (a hook timeout) still
+    leaves a governed worker behind."""
+    rig.open_turn()
+
+    def cut_short(*_: object, **__: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(rig.adapter, "_resolve_context", cut_short)
+    with pytest.raises(KeyboardInterrupt):
+        rig.open_step()
+    record = rig.tracker.read(WORKER)
+    assert record is not None and record.registered and not record.context_injected
+
+
 def test_a_subagent_ungoverned_by_h1_stays_ungoverned(rig: Rig) -> None:
     """Not every recordless subagent is unattributed: a non-framework agent (`not-applicable`)
     and a subagent an ungoverned agent dispatched were attributed, and stay ungoverned."""

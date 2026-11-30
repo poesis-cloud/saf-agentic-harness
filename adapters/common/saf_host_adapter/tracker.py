@@ -319,11 +319,16 @@ class SessionTracker:
             {"dispatcher": dispatcher_host_id or "", "outcome": outcome},
         )
 
-    def has_worker(self, root_host_id: str, agent_host_id: str) -> bool:
-        """Whether H1 recorded an outcome for this subagent (not yet taken by its return)."""
-        return (
-            self._workers_dir / _safe_component(root_host_id) / _safe_component(agent_host_id)
-        ).is_file()
+    def worker_outcome(self, root_host_id: str, agent_host_id: str) -> str | None:
+        """The outcome H1 recorded for this subagent, not yet taken by its return; None when
+        there is none or it cannot be read."""
+        path = self._workers_dir / _safe_component(root_host_id) / _safe_component(agent_host_id)
+        try:
+            recorded = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        outcome = recorded.get("outcome") if isinstance(recorded, dict) else None
+        return str(outcome) if outcome else None
 
     def take_worker(self, root_host_id: str, agent_host_id: str) -> dict[str, str] | None:
         """Read and forget what H1 decided for a returned subagent; None when unknown."""

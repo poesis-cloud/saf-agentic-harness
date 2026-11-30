@@ -129,6 +129,8 @@ _REVERTED = "reverted"
 _ALLOWED = "allowed"
 _ALLOWING = frozenset({"pass", _ALLOWED})
 _PASSING_STEP = frozenset({"pass", _NOT_APPLICABLE})
+# H1 outcomes that leave a subagent ungoverned on purpose: no session record expected.
+_UNGOVERNED_OUTCOMES = frozenset({_NOT_APPLICABLE, WORKER_UNGOVERNED})
 _AGENT_INVOCABLE_FUNCTIONS = frozenset({"resolve-step", "resolve-step-model"})
 PLUGIN_UPDATED = "the plugin was updated; start a new session"
 UNATTRIBUTED = (
@@ -474,13 +476,17 @@ class Adapter:
             self._ignore_return(parent_host, parent, step_host)
             self._note_worker(hook, agent_id, parent_host, "refused")
             return None
+        # The record first: a firing interrupted later (a hook timeout while the context
+        # resolves) leaves a governed worker, never a registered outcome without a record.
+        self._tracker.write(step_host, record)
         self._note_worker(hook, agent_id, parent_host, WORKER_REGISTERED)
         context, delivered = self._resolve_context(
             record,
             inline=True,
             fits=self._decisions.fits_step_context,
         )
-        self._tracker.write(step_host, record.with_context_injected() if delivered else record)
+        if delivered:
+            self._tracker.write(step_host, record.with_context_injected())
         if not context:
             return None
         return self._decisions.step_context(context)
@@ -618,10 +624,12 @@ class Adapter:
                 )
 
     def _unattributed(self, hook: HookInput, host_id: str) -> SessionRecord | None:
-        """A subagent of a governed conversation with no record and no H1 outcome is not
-        ungoverned: its start was never attributed to a dispatch the adapter let through
-        (the dispatch expired or was never seen, or the start hook failed, which the host
-        does not block on). It is gated as UNREGISTERED (fail closed), never recorded.
+        """A subagent of a governed conversation with no record is ungoverned only when H1
+        said so (`not-applicable`, or dispatched by an ungoverned agent). Any other case is
+        not: its start was never attributed to a dispatch the adapter let through (the
+        dispatch expired or was never seen, or the start hook failed or was cut short, which
+        the host does not block on). It is gated as UNREGISTERED (fail closed), never
+        recorded.
 
         Hosts whose subagent start names its dispatcher decide this inside start-session.
         """
@@ -629,7 +637,9 @@ class Adapter:
         if not (self._host.correlate_dispatches and root and host_id != root):
             return None
         conversation = self._tracker.read(root)
-        if conversation is None or self._tracker.has_worker(root, host_id):
+        if conversation is None or (
+            self._tracker.worker_outcome(root, host_id) in _UNGOVERNED_OUTCOMES
+        ):
             return None
         actor = self._binding.probe(hook.payload, self._binding.host_step_actor_keys)
         return SessionRecord(

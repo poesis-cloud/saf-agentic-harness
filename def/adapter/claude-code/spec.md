@@ -138,8 +138,10 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
     It is **unattributed**: gated as unregistered (fail closed: its writes and dispatches are
     denied), never ungoverned. The same holds for a subagent whose `SubagentStart` hook failed
     or timed out (the host does not block on it): H1 records an outcome for every subagent it
-    attributes (`workers/`), and a subagent of a governed conversation that has neither a
-    record nor an outcome is unattributed at its `PreToolUse`;
+    attributes (`workers/`), writing a governed subagent's record before anything else can
+    fail, and a subagent of a governed conversation without a record is unattributed at its
+    `PreToolUse` unless H1 recorded it ungoverned (not applicable, or dispatched by an
+    ungoverned agent);
   - a dispatch of an ungoverned agent → the subagent is ungoverned too, and recorded so;
   - pending dispatches of that agent from **several** dispatchers → the subagent cannot be
     attributed: it is recorded **unregistered** under the conversation (fail closed: its writes
