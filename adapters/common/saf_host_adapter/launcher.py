@@ -36,6 +36,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from .processes import run_tree, unwind_on_sigterm
+
 MARKER = Path(".saf") / "workspace.yaml"
 REQUIREMENTS_LOCK = "requirements.lock"
 REQUIRED_MODULES = ("yaml", "jsonschema", "celpy", "packaging")
@@ -46,8 +48,11 @@ STATE_VARIABLE = "SAF_HARNESS_STATE_DIR"
 PYTHON_VARIABLE = "SAF_HARNESS_PYTHON"
 SLUG = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,62}[a-z0-9])?$")
 UNSAFE_ID_CHARACTER = re.compile(r"[^a-z0-9-]")
-# Each Git call is bounded, whatever budget is left.
+# Each Git call is bounded, whatever budget is left; so are the provisioning steps.
 GIT_TIMEOUT_SECONDS = 20.0
+LOCK_TIMEOUT_SECONDS = 900.0
+INSTALL_STEP_TIMEOUT_SECONDS = 600.0
+IMPORT_CHECK_TIMEOUT_SECONDS = 120.0
 # The launcher answers this far before the host's timeout (the larger of both): enough to stop
 # a late subprocess and write the denial. The adapter stops its harness calls earlier still
 # (`saf_host_adapter.entry`: 25 %, at least 5 s).
@@ -62,6 +67,11 @@ NOT_REGISTERED = "the SAF plugins are not registered yet: start a new session"
 
 class Unavailable(Exception):
     """The runtime cannot serve this firing; the message is the remedy."""
+
+
+class OutOfTime(Unavailable):
+    """The firing's budget is spent: the runtime may be fine, but its answer would come after
+    the host's timeout."""
 
 
 # Registry ----------------------------------------------------------------------------------
@@ -126,26 +136,30 @@ class Budget:
         self.started = started
         self.timeout = timeout
         self._cutoff: float | None = None
+        # How long a child stopped at the cutoff may take to stop its own children: half the
+        # reply margin, the other half answers the host.
+        self.grace = 0.0
         if timeout is not None:
             margin = max(REPLY_MARGIN_SECONDS, timeout * REPLY_MARGIN_RATIO)
+            self.grace = margin / 2
             # Measured on the monotonic clock from here on: a wall-clock step cannot move it.
             self._cutoff = time.monotonic() + (started + timeout - margin - time.time())
 
     def left(self, cap: float | None = None) -> float | None:
         """The seconds left before the launcher must answer, at most `cap`; None for no bound.
 
-        Raises `Unavailable` once none is left."""
+        Raises `OutOfTime` once none is left."""
         if self._cutoff is None:
             return cap
         left = self._cutoff - time.monotonic()
         if left <= 0:
-            raise Unavailable(self.expired())
+            raise OutOfTime(self.expired())
         return left if cap is None else min(cap, left)
 
     def expired(self) -> str:
         return (
             f"the hook ran out of its {self.timeout:g} s budget before the harness answered "
-            "(a slow Git or harness): retry"
+            "(a slow Git, install or harness)"
         )
 
 
@@ -509,18 +523,24 @@ class Launcher:
             )
         return environment_python(venv)
 
-    def provision(self) -> Path:
-        """Adapter spec, Python provisioning: build the keyed environment once, `.ready` last."""
+    def provision(self, budget: Budget | None = None) -> Path:
+        """Adapter spec, Python provisioning: build the keyed environment once, `.ready` last.
+
+        Within the session start's `budget`: waiting for another session's build, each
+        installer step and the import check get only the time left, so a slow install ends as
+        the session start warning, with the remedy, before the host's timeout.
+        """
         if os.environ.get(PYTHON_VARIABLE):
-            self.check_imports(Path(sys.executable))
+            self.check_imports(Path(sys.executable), budget)
             return Path(sys.executable)
         venv = self.environment_dir()
         failed = venv.with_name(venv.name + ".failed")
-        with ExclusiveLock(venv.with_name(venv.name + ".lock")):
+        wait = budget.left(LOCK_TIMEOUT_SECONDS) if budget else LOCK_TIMEOUT_SECONDS
+        with ExclusiveLock(venv.with_name(venv.name + ".lock"), wait):
             if (venv / READY_STAMP).is_file():
                 return environment_python(venv)
             try:
-                self.build_environment(venv)
+                self.build_environment(venv, budget)
             except Unavailable as failure:
                 write_entry(failed, str(failure))
                 raise
@@ -544,35 +564,54 @@ class Launcher:
              "-r", str(lock)],
         ]
 
-    def build_environment(self, venv: Path) -> None:
+    def build_environment(self, venv: Path, budget: Budget | None = None) -> None:
         lock = self.root / REQUIREMENTS_LOCK
         if not lock.is_file():
             raise Unavailable(f"the harness plugin ships no {REQUIREMENTS_LOCK}")
         shutil.rmtree(venv, ignore_errors=True)
         child = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
-        for step in self.installer_steps(venv, lock):
-            completed = subprocess.run(
-                step, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                env=child, timeout=600,
-            )
-            if completed.returncode != 0:
-                detail = " / ".join(
-                    (completed.stderr or completed.stdout).strip().splitlines()[-3:]
+        try:
+            for step in self.installer_steps(venv, lock):
+                timeout = (
+                    budget.left(INSTALL_STEP_TIMEOUT_SECONDS) if budget
+                    else INSTALL_STEP_TIMEOUT_SECONDS
                 )
-                raise Unavailable(
-                    f"installing the harness requirements for Python {platform_python()} "
-                    f"failed ({Path(step[0]).name}): {detail or 'no output'}. Check the "
-                    "network, or set PIP_INDEX_URL / UV_INDEX_URL; if no wheel fits this "
-                    "interpreter, set SAF_HARNESS_PYTHON to another Python >= 3.10; then "
-                    "start a new session"
-                )
-        self.check_imports(environment_python(venv))
+                completed = run_tree(step, env=child, timeout=timeout, text=True)
+                if completed.returncode != 0:
+                    detail = " / ".join(
+                        (completed.stderr or completed.stdout).strip().splitlines()[-3:]
+                    )
+                    raise Unavailable(
+                        f"installing the harness requirements for Python {platform_python()} "
+                        f"failed ({Path(step[0]).name}): {detail or 'no output'}. Check the "
+                        "network, or set PIP_INDEX_URL / UV_INDEX_URL; if no wheel fits this "
+                        "interpreter, set SAF_HARNESS_PYTHON to another Python >= 3.10; then "
+                        "start a new session"
+                    )
+            self.check_imports(environment_python(venv), budget)
+        except (OutOfTime, subprocess.TimeoutExpired) as late:
+            raise Unavailable(
+                f"installing the harness requirements for Python {platform_python()} did not "
+                f"finish within the {self.session_start} hook's time: check the network, or "
+                "set PIP_INDEX_URL / UV_INDEX_URL; then start a new session to retry"
+            ) from late
 
-    def check_imports(self, python: Path) -> None:
-        completed = subprocess.run(
-            [str(python), "-c", f"import {', '.join(REQUIRED_MODULES)}"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+    def check_imports(self, python: Path, budget: Budget | None = None) -> None:
+        timeout = (
+            budget.left(IMPORT_CHECK_TIMEOUT_SECONDS) if budget
+            else IMPORT_CHECK_TIMEOUT_SECONDS
         )
+        try:
+            completed = subprocess.run(
+                [str(python), "-c", f"import {', '.join(REQUIRED_MODULES)}"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as late:
+            raise Unavailable(
+                f"{python} did not import the harness requirements "
+                f"({', '.join(REQUIRED_MODULES)}) within {timeout:.0f} s"
+            ) from late
         if completed.returncode != 0:
             last = (completed.stderr.strip().splitlines() or ["no output"])[-1]
             raise Unavailable(
@@ -624,12 +663,13 @@ class Launcher:
 
         intent = self.record(firing, registry)
         folder = self.recorded_folder(firing) or Path(str(firing.payload.get("cwd") or os.getcwd()))
-        unreadable: str | None = None
+        unusable: Unavailable | None = None
         try:
             workspace = resolve_workspace(folder, firing.budget)
         except Unavailable as failure:
-            workspace, unreadable = None, str(failure)
-        marked = workspace is not None or unreadable is not None
+            workspace, unusable = None, failure
+        unreadable = None if unusable is None else str(unusable)
+        marked = workspace is not None or unusable is not None
         governed = marked or (intent is not None and intent.is_file())
 
         screened = self.screen(firing, registry, workspace, unreadable, governed, out, err)
@@ -639,10 +679,13 @@ class Launcher:
             return 0
 
         try:
-            python = self.provision() if event == self.session_start else self.runtime_python()
+            if event == self.session_start:
+                python = self.provision(firing.budget)
+            else:
+                python = self.runtime_python()
             require_git(firing.budget)
-            if unreadable is not None:
-                raise Unavailable(unreadable)
+            if unusable is not None:
+                raise unusable
             if workspace is None:
                 return 0  # no governance context, or an intent in an unmarked folder
             framework_root = read_entry(self.framework_entry(registry, workspace.framework))
@@ -651,6 +694,9 @@ class Launcher:
                     return 0  # only a gating event needs it now
                 raise Unavailable(NOT_REGISTERED)
             timeout = firing.budget.left()
+        except OutOfTime as late:
+            # The runtime may be fine; the governed firing just cannot be served in time.
+            return self.fail(event, str(late), out, err)
         except Unavailable as failure:
             if event == self.gating_event and governed:
                 return self.deny(str(failure), out)
@@ -665,8 +711,10 @@ class Launcher:
             "--started-at", f"{firing.budget.started:.6f}", *self.adapter_arguments(firing),
         ]
         try:
-            completed = subprocess.run(command, input=raw, capture_output=True,
-                                       env=self.adapter_environment(), timeout=timeout)
+            # Out of time, the adapter is asked to stop first: it stops a running harness
+            # command with its tree (`processes.unwind_on_sigterm`), then it is killed.
+            completed = run_tree(command, input=raw, env=self.adapter_environment(),
+                                 timeout=timeout, grace=firing.budget.grace)
         except subprocess.TimeoutExpired as late:
             err.write((late.stderr or b"").decode("utf-8", "replace"))
             return self.fail(event, firing.budget.expired(), out, err)
@@ -675,6 +723,7 @@ class Launcher:
 
     def main(self, argv: Sequence[str] | None = None) -> int:
         started = time.time()
+        unwind_on_sigterm()
         for stream in (sys.stdout, sys.stderr):
             reconfigure = getattr(stream, "reconfigure", None)
             if reconfigure is not None:
@@ -710,6 +759,7 @@ __all__ = [
     "MARKER",
     "NOT_A_WORKSPACE",
     "NOT_REGISTERED",
+    "OutOfTime",
     "READY_STAMP",
     "SLUG",
     "Unavailable",

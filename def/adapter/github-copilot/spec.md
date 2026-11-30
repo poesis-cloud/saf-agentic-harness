@@ -607,11 +607,15 @@ Every global hook entry is a shell string, never `exec`, and reaches the plugin 
   - **One budget per firing.** The launcher counts the firing's time from its own start (a
     firing routed from another version keeps the router's start, `SAF_HOOK_STARTED_AT`),
     against the `timeoutSec` of the event's entry in the rendered `hooks.json`. Every Git
-    call gets at most 20 s and only the time left; version routing and the adapter get the
-    time left before a reply margin (5 %, at least 2 s); the adapter counts its own deadline
-    from `--started-at`. A firing out of time is **denied** at `preToolUse` (a structured
-    `deny`), a warning at `sessionStart`, and exit 2 elsewhere. A scoped H0, which the
-    framework registers, is bounded by the adapter's deadline and each Git call only.
+    call gets at most 20 s and only the time left, and so do provisioning's lock wait,
+    installer steps and import check at `sessionStart`; version routing and the adapter get
+    the time left before a reply margin (5 %, at least 2 s); the adapter counts its own
+    deadline from `--started-at`. Out of time, the adapter (or the routed launcher) is asked
+    to stop first, SIGTERM on POSIX, and stops a running harness command with its process
+    tree before it is killed with half the margin left; Windows stops the tree by parentage.
+    A governed firing out of time is **denied** at `preToolUse` (a structured `deny`), a
+    warning at `sessionStart`, and exit 2 elsewhere, never a silent pass. A scoped H0, which
+    the framework registers, is bounded by the adapter's deadline and each Git call only.
 
 ### Python provisioning
 
@@ -626,6 +630,10 @@ install.
   standard library's `venv` and `pip`. Both install from `requirements.lock` with
   `--require-hashes` and binaries only (`--only-binary=:all:`). `PIP_INDEX_URL` and
   `UV_INDEX_URL` are honored, so a mirror works.
+- **Within the `sessionStart` budget.** Waiting for another session's build, each installer
+  step and the import check get only the time left of the `sessionStart` hook, so an
+  install too slow for it fails, as a recorded failure and the warning with its remedy,
+  before the host's timeout. The next session retries.
 - **Ready.** The last step writes a `.ready` stamp into the environment. An environment
   without the stamp is never used: it is deleted and rebuilt. An exclusive OS file lock on
   the environment serializes concurrent sessions; a session that waits for it reuses the

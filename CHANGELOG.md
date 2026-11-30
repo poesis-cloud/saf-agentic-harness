@@ -83,10 +83,13 @@ GitHub pre-releases.
   unchanged but for the moved code.
 - **A hook firing stays inside its timeout end to end** (#44). Both hosts fail a timed-out
   gating hook open. The launcher now counts the firing's budget from its own start against
-  the timeout of the event's rendered hook entry: every Git call and the adapter (and, on
-  Copilot, version routing) get only the time left, the adapter counts its harness deadline
-  from the firing's start (`--started-at`), and a firing out of time is denied at the gating
-  event before the host's timeout. A stalled Git call is now a remedy, not a launcher crash.
+  the timeout of the event's rendered hook entry: every Git call, provisioning at the session
+  start and the adapter (and, on Copilot, version routing) get only the time left, the
+  adapter counts its harness deadline from the firing's start (`--started-at`), and a
+  governed firing out of time is denied at the gating event before the host's timeout (a
+  failure with its reason elsewhere). An adapter out of time is asked to stop first and
+  stops its running harness command's tree, so no commit or revert lands after the denial.
+  A stalled Git call or install is now a remedy, not a launcher crash.
 - **CI bootstraps the Claude Code plugin** on Linux, macOS and Windows, Python 3.10 and 3.13,
   as it does the Copilot plugin; CD publishes both plugin branches from one matrix job.
 

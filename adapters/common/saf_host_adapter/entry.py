@@ -41,6 +41,7 @@ from .binding import GATING_PROBES, ToolBinding, load_tool_binding
 from .invocation import HarnessInvocation
 from .layout import LAYOUT_VARIABLES, resolve_layout, resolve_state_dir
 from .payload import HookInput
+from .processes import unwind_on_sigterm
 from .reports import ContextRenderer
 from .runner import SubprocessCommandRunner
 from .tracker import SessionTracker
@@ -225,14 +226,18 @@ class HostEntry:
 
     def main(self, argv: Sequence[str] | None = None) -> int:
         force_utf8_stdio()
+        # A launcher stopping a firing out of time asks first (SIGTERM): unwinding stops a
+        # running harness command with its process tree before this process exits.
+        unwind_on_sigterm()
         arguments = list(argv) if argv is not None else sys.argv[1:]
         try:
             return self.run_hook(
                 argv=arguments, stdin=sys.stdin.buffer, stdout=sys.stdout, stderr=sys.stderr
             )
         except SystemExit as exit_:
-            # argparse refuses a malformed command line with exit 2: the host's failure exit
-            # instead (exit 2 where the runtime can veto, never one that traps an agent).
+            # argparse refuses a malformed command line with exit 2, and a SIGTERM unwinds:
+            # the host's failure exit instead (exit 2 where the runtime can veto, never one
+            # that traps an agent).
             return self.failure_exit(event_argument(arguments)) if exit_.code else 0
 
 

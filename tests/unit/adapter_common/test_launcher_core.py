@@ -202,7 +202,7 @@ class TestProvisioning:
     ) -> None:
         built: list[Path] = []
 
-        def build(venv: Path) -> None:
+        def build(venv: Path, budget: core.Budget | None = None) -> None:
             assert not (venv / core.READY_STAMP).exists()
             built.append(venv)
             venv.mkdir(parents=True)
@@ -226,7 +226,7 @@ class TestProvisioning:
     def test_a_failed_provisioning_is_recorded_and_named(
         self, launcher: core.Launcher, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def build(venv: Path) -> None:
+        def build(venv: Path, budget: core.Budget | None = None) -> None:
             raise core.Unavailable("no network")
 
         monkeypatch.setattr(launcher, "build_environment", build)
@@ -244,7 +244,7 @@ class TestProvisioning:
         monkeypatch.setattr(
             launcher, "installer_steps", lambda venv, lock: [[sys.executable, "-c", "pass"]]
         )
-        monkeypatch.setattr(launcher, "check_imports", lambda python: None)
+        monkeypatch.setattr(launcher, "check_imports", lambda python, budget=None: None)
 
         launcher.provision()
 
@@ -279,11 +279,47 @@ class TestProvisioning:
         self, launcher: core.Launcher, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("SAF_HARNESS_PYTHON", sys.executable)
-        monkeypatch.setattr(launcher, "build_environment", lambda venv: pytest.fail("built"))
-        monkeypatch.setattr(launcher, "check_imports", lambda python: None)
+        monkeypatch.setattr(
+            launcher, "build_environment", lambda venv, budget=None: pytest.fail("built")
+        )
+        monkeypatch.setattr(launcher, "check_imports", lambda python, budget=None: None)
 
         assert launcher.provision() == Path(sys.executable)
         assert launcher.runtime_python() == Path(sys.executable)
+
+
+    def test_a_slow_install_ends_within_the_budget_with_the_remedy(
+        self, launcher: core.Launcher, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Copilot review of #51: the session start's budget bounds provisioning too, so a slow
+        install is the session start warning, not the host's timeout."""
+        monkeypatch.setattr(
+            launcher, "installer_steps",
+            lambda venv, lock: [[sys.executable, "-c", "import time; time.sleep(60)"]],
+        )
+        begun = time.monotonic()
+
+        with pytest.raises(core.Unavailable, match="did not finish within") as late:
+            launcher.provision(core.Budget(time.time(), 5.0))
+
+        assert time.monotonic() - begun < 5.0
+        assert "start a new session to retry" in str(late.value)
+        assert not (launcher.environment_dir() / core.READY_STAMP).exists()
+        with pytest.raises(core.Unavailable, match="could not be provisioned: installing"):
+            launcher.runtime_python()
+
+    def test_waiting_for_another_sessions_build_ends_within_the_budget(
+        self, launcher: core.Launcher
+    ) -> None:
+        venv = launcher.environment_dir()
+        begun = time.monotonic()
+
+        with core.ExclusiveLock(venv.with_name(venv.name + ".lock")):
+            with pytest.raises(core.Unavailable, match="another session holds"):
+                launcher.provision(core.Budget(time.time(), 5.0))
+
+        assert time.monotonic() - begun < 5.0
+        assert not venv.with_name(venv.name + ".failed").exists()
 
 
 # The firing's budget (issue #44) -------------------------------------------------------------
@@ -295,8 +331,9 @@ def test_a_budget_counts_from_the_firings_start_and_keeps_a_reply_margin() -> No
     left = budget.left()
     assert left is not None and 13.0 < left <= 14.0  # 120 - 100 - 6 (5 %, at least 2 s)
     assert budget.left(5.0) == 5.0
-    with pytest.raises(core.Unavailable, match="ran out of its 120 s budget"):
+    with pytest.raises(core.OutOfTime, match="ran out of its 120 s budget"):
         core.Budget(time.time() - 119.0, 120.0).left()
+    assert budget.grace == 3.0
 
 
 def test_an_unknown_timeout_bounds_nothing_but_the_cap() -> None:
@@ -471,6 +508,78 @@ def test_a_firing_already_out_of_time_is_denied_without_running_the_adapter(
 
     assert code == 0 and "ran out of its 120 s budget" in _deny_reason(host, out)
     assert not (plugin.adapter_dir / "argv.json").exists()
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_a_governed_firing_out_of_time_elsewhere_fails_with_the_hosts_exit(
+    host: str, tmp_path: Path, budget_environment: None
+) -> None:
+    """Copilot review of #51: a post-tool firing (H5, H6) the adapter never ran for lack of
+    time is a failure with its reason, never a silent pass."""
+    plugin = _Plugin(host, tmp_path, 120)
+    event = "postToolUse" if host == "github-copilot" else "PostToolUse"
+
+    code, out, err, _ = plugin.fire(event, time.time() - 119.0)
+
+    assert (code, out) == (plugin.launcher.failure_exit(event), "")
+    assert "ran out of its 120 s budget" in err
+    assert not (plugin.adapter_dir / "argv.json").exists()
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_a_slow_provisioning_is_the_session_start_warning_within_the_budget(
+    host: str, tmp_path: Path, budget_environment: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugin = _Plugin(host, tmp_path, 5)
+    monkeypatch.delenv("SAF_HARNESS_PYTHON")
+    monkeypatch.setenv(plugin.launcher.data_variable, str(tmp_path / "data"))
+    monkeypatch.setattr(
+        plugin.launcher, "installer_steps",
+        lambda venv, lock: [[sys.executable, "-c", "import time; time.sleep(60)"]],
+    )
+
+    code, out, err, elapsed = plugin.fire(plugin.launcher.session_start)
+
+    assert elapsed < 5.0
+    if host == "github-copilot":
+        assert code == 1 and "did not finish within" in err
+    else:
+        assert code == 0 and "did not finish within" in json.loads(out)["systemMessage"]
+
+
+_HARNESS_RUNNING_ADAPTER = """
+import sys
+from pathlib import Path
+here = Path(sys.argv[0]).parent
+sys.path.insert(0, str(here.parent / "common"))
+from saf_host_adapter.processes import run_tree, unwind_on_sigterm
+unwind_on_sigterm()
+sys.stdin.buffer.read()
+harness = (
+    "import pathlib, sys, time; time.sleep(4); "
+    "pathlib.Path(sys.argv[1]).write_text('the harness outlived the denial')"
+)
+run_tree([sys.executable, "-c", harness, str(here / "outlived")])
+"""
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_an_adapter_out_of_time_is_stopped_with_its_harness_command(
+    host: str, tmp_path: Path, budget_environment: None
+) -> None:
+    """Copilot review of #51: the adapter runs each harness command in a process group of its
+    own, so killing the adapter alone would let a commit or revert land after the denial.
+    The adapter is asked to stop first and stops the command's tree; Windows stops the tree
+    by parentage."""
+    plugin = _Plugin(host, tmp_path, 5)
+    (plugin.adapter_dir / "adapter.py").write_text(_HARNESS_RUNNING_ADAPTER, encoding="utf-8")
+
+    code, out, _, elapsed = plugin.fire(plugin.launcher.gating_event)
+
+    assert code == 0 and elapsed < 5.0
+    assert "ran out of its 5 s budget" in _deny_reason(host, out)
+    time.sleep(max(0.0, 6.0 - elapsed))
+    assert not (plugin.adapter_dir / "outlived").exists()
 
 
 @pytest.mark.skipif(IS_WINDOWS, reason="a stand-in git is a POSIX shell script")

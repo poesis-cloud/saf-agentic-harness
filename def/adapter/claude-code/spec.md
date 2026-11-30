@@ -290,9 +290,10 @@ renders it (`make plugin-claude`):
   folder that is not a SAF workspace of its framework gets the `UserPromptSubmit` context "this
   folder is not a SAF workspace; ask me to initialise it". It keeps the firing inside one
   budget, as on Copilot: counted from its start against the `timeout` of the event's entry in
-  `hooks/hooks.json`, Git calls and the adapter get only the time left, the adapter counts its
-  deadline from `--started-at`, and a firing out of time is a structured `deny` at
-  `PreToolUse`, a `systemMessage` warning at `SessionStart`, and exit 1 elsewhere.
+  `hooks/hooks.json`, Git calls, provisioning and the adapter get only the time left, the
+  adapter counts its deadline from `--started-at` and, asked to stop, stops a running harness
+  command's tree, and a governed firing out of time is a structured `deny` at `PreToolUse`, a
+  `systemMessage` warning at `SessionStart`, and exit 1 elsewhere.
 - **The registry** is the per-user SAF registry of the Copilot plugin mode, at the same place
   for every reader and writer: `SAF_AGENTIC_REGISTRY_DIR`, else `%LOCALAPPDATA%\saf-agentic\registry`
   on Windows — where Claude Code runs the hooks through Git Bash, so the shell scripts convert

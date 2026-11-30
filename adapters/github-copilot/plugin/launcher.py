@@ -46,6 +46,7 @@ try:
         NOT_REGISTERED,
         Firing,
         Launcher,
+        OutOfTime,
         Unavailable,
         read_entry,
         registry_dir,
@@ -53,6 +54,7 @@ try:
         started_at,
         write_entry,
     )
+    from saf_host_adapter.processes import run_tree
 except Exception as _failure:  # noqa: BLE001 - a broken plugin denies; it never crashes open
     if __name__ != "__main__":
         raise
@@ -130,12 +132,15 @@ class CopilotLauncher(Launcher):
         if data:
             environment["PLUGIN_DATA"] = data
         try:
-            completed = subprocess.run(
+            # Out of time, the routed launcher is asked to stop first, then killed: it stops
+            # its adapter's tree as it unwinds (an older one shares its process group with
+            # its adapter, which the stop reaches too).
+            completed = run_tree(
                 [sys.executable, str(Path(root) / "launcher.py"), *firing.argv],
-                input=firing.raw, capture_output=True, env=environment,
-                timeout=firing.budget.left(),
+                input=firing.raw, env=environment, timeout=firing.budget.left(),
+                grace=firing.budget.grace,
             )
-        except (Unavailable, subprocess.TimeoutExpired):
+        except (OutOfTime, subprocess.TimeoutExpired):
             return self.fail(firing.event, firing.budget.expired(), out, err)
         return self.relay(firing.event, completed.returncode, completed.stdout,
                           completed.stderr, out, err)
