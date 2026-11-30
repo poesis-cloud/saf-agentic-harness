@@ -383,12 +383,30 @@ def test_h6_never_concludes_the_step_on_a_background_return(rig: Rig) -> None:
     assert "check-step-postconditions" not in rig.runner.functions()
 
 
-def test_h6_without_a_returned_identity_falls_back_on_the_event_order(rig: Rig) -> None:
+def test_h6_without_a_returned_identity_attributes_the_return_by_its_dispatch(rig: Rig) -> None:
+    """Review of #42: a return naming no subagent is attributed through the dispatch its
+    subagent claimed; the worker session ends before the step is evaluated."""
     rig.open_turn()
     rig.open_step()
     rig.fire(in_worker("SubagentStop", stop_hook_active=False))
+    assert rig.tracker.read(WORKER) is not None
     rig.fire(_return("toolu_d", None))
-    assert rig.runner.functions().count("check-step-postconditions") == 1
+    functions = rig.runner.functions()
+    assert functions.count("check-step-postconditions") == 1
+    assert functions.index("end-session") < functions.index("check-step-postconditions")
+    assert rig.tracker.read(WORKER) is None
+
+
+def test_h6_leaves_the_step_in_flight_when_a_return_cannot_be_attributed(rig: Rig) -> None:
+    """Review of #42: with no returned identity and no claimed dispatch, the step is not
+    evaluated (its worker session could still be open)."""
+    rig.open_turn()
+    rig.open_step()
+    rig.fire(in_worker("SubagentStop", stop_hook_active=False))
+    rig.tracker.take_claimed_dispatch(SESSION, "toolu_d")  # attribution lost
+    assert rig.fire(_return("toolu_d", None)) is None
+    assert "check-step-postconditions" not in rig.runner.functions()
+    assert any("without an attributable subagent" in line for line in rig.diagnostics)
 
 
 def test_a_failed_dispatch_of_an_ungoverned_subagent_leaves_nothing_pending(rig: Rig) -> None:
@@ -427,7 +445,10 @@ def test_a_dispatch_that_failed_before_its_subagent_started_never_evaluates_the_
     crashed = main_thread("PostToolUseFailure", tool_name="Agent", tool_use_id="toolu_d",
                           tool_input={"subagent_type": f"{PLUGIN}:{STEP_ACTOR}"}, error="crashed")
     rig.fire(crashed)
-    assert rig.runner.functions().count("check-step-postconditions") == 1
+    functions = rig.runner.functions()
+    assert functions.count("check-step-postconditions") == 1
+    assert functions.index("end-session") < functions.index("check-step-postconditions")
+    assert rig.tracker.read(WORKER) is None
 
 
 def test_a_subagent_starting_after_a_plugin_update_is_refused_not_ungoverned(rig: Rig) -> None:

@@ -484,7 +484,9 @@ class Adapter:
         if not root or actor is None:
             return None
         try:
-            return self._tracker.claim_pending_dispatch(root, str(actor))
+            return self._tracker.claim_pending_dispatch(
+                root, str(actor), sanitize_identifier(str(agent_id))
+            )
         except AmbiguousDispatchError as failure:
             self._diagnostic(f"[{self._adapter_id}] {hook.event}: {failure}")
             conversation = self._tracker.read(root)
@@ -964,7 +966,7 @@ class Adapter:
                 "any subagent started: the step is not evaluated"
             )
         elif is_dispatch:
-            decision = dict(self._settle_dispatch(hook, host_id, record) or {})
+            decision = dict(self._settle_dispatch(hook, host_id, record, call.call_id) or {})
         elif hook.event == self._events.post_tool_use and (
             self._binding.resolve_write_action(call.name, call.args) is not None
         ):
@@ -974,13 +976,15 @@ class Adapter:
         return decision or None
 
     def _settle_dispatch(
-        self, hook: HookInput, host_id: str, record: SessionRecord
+        self, hook: HookInput, host_id: str, record: SessionRecord, call_id: str | None
     ) -> Decision:
         """H6 — decide whether this dispatch return concludes the dispatcher's step.
 
         A host that reports which subagent returned (`dispatchResultAgentKeys`) is decided by
         that observed identity: only the subagent H1 registered as this dispatcher's worker
-        concludes the step; a background return concludes nothing. Other hosts rely on the
+        concludes the step; a background return concludes nothing. A return that names no
+        subagent (a failed dispatch) is attributed through the dispatch its subagent claimed
+        at start; unattributable, it leaves the step in flight. Other hosts rely on the
         ignored-return markers, which follow the host's event order.
         """
         if not self._binding.dispatch_result_agent_keys:
@@ -998,6 +1002,21 @@ class Adapter:
                 "(run_in_background: false); re-resolve (resolve-step) once the subagent ends."
             )
         returned = self._binding.probe(result, self._binding.dispatch_result_agent_keys)
+        claimed = (
+            self._tracker.take_claimed_dispatch(hook.root_host_id, call_id)
+            if self._host.correlate_dispatches and hook.root_host_id
+            else None
+        )
+        if returned is None:
+            returned = claimed
+        if returned is None and self._host.correlate_dispatches:
+            # No subagent can be attributed to this return: evaluating the step could
+            # conclude it while its worker session is still open (or still running).
+            self._diagnostic(
+                f"[{self._adapter_id}] {hook.event}: dispatch '{call_id}' returned without "
+                "an attributable subagent: the step stays in flight"
+            )
+            return None
         if returned is None:
             # No identity in this return: fall back on the event-order markers.
             if self._tracker.consume_ignored_return(host_id):

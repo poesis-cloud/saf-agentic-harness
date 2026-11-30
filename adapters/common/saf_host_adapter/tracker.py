@@ -85,6 +85,7 @@ class SessionTracker:
         self._dispatches_dir = state_dir / "dispatches"
         self._dispatchers_dir = state_dir / "dispatchers"
         self._workers_dir = state_dir / "workers"
+        self._claimed_dir = state_dir / "claimed-dispatches"
         self._clock = clock
 
     def read(self, host_id: str) -> SessionRecord | None:
@@ -190,7 +191,10 @@ class SessionTracker:
         directory = self._dispatches_dir / _safe_component(root_host_id)
         directory.mkdir(parents=True, exist_ok=True)
         name = f"{self._clock():020d}-{_safe_name(call_id or os.urandom(6).hex())}.json"
-        _write_json(directory / name, {"dispatcher": dispatcher_host_id, "actor": actor})
+        _write_json(
+            directory / name,
+            {"dispatcher": dispatcher_host_id, "actor": actor, "call": call_id or ""},
+        )
 
     def drop_pending_dispatch(self, root_host_id: str, call_id: str | None) -> bool:
         """Forget a dispatch whose tool call returned; answer whether it was still pending,
@@ -208,8 +212,13 @@ class SessionTracker:
                 dropped = True
         return dropped
 
-    def claim_pending_dispatch(self, root_host_id: str, actor: str) -> str | None:
+    def claim_pending_dispatch(
+        self, root_host_id: str, actor: str, agent_host_id: str | None = None
+    ) -> str | None:
         """Answer the dispatcher of a subagent of `actor` that just started, and consume it.
+
+        With `agent_host_id`, the claimed dispatch's tool call is kept attributed to that
+        subagent (`take_claimed_dispatch`), for a return that does not name it.
 
         None when no pending dispatch names that actor. Raises `AmbiguousDispatchError`
         when pending dispatches of that actor come from more than one dispatcher, or when a
@@ -239,24 +248,44 @@ class SessionTracker:
                         "subagent cannot be attributed"
                     )
                 if recorded.get("actor") == actor:
-                    matching.append((entry, str(recorded.get("dispatcher"))))
+                    matching.append(
+                        (entry, str(recorded.get("dispatcher")), str(recorded.get("call") or ""))
+                    )
             if not matching:
                 return None
-            if len({dispatcher for _, dispatcher in matching}) > 1:
+            if len({dispatcher for _, dispatcher, _ in matching}) > 1:
                 raise AmbiguousDispatchError(
                     f"a '{actor}' subagent started while dispatches of it are pending from "
                     "several agents: its dispatcher cannot be told apart"
                 )
-            entry, dispatcher = matching[0]
+            entry, dispatcher, call_id = matching[0]
             try:
                 entry.unlink()
             except FileNotFoundError:
                 continue  # a concurrent start claimed it: list again
+            if agent_host_id and call_id:
+                claimed = self._claimed_dir / _safe_component(root_host_id)
+                claimed.mkdir(parents=True, exist_ok=True)
+                _write_json(claimed / _safe_name(call_id), {"agent": agent_host_id})
             return dispatcher
         return None
 
+    def take_claimed_dispatch(self, root_host_id: str, call_id: str | None) -> str | None:
+        """Read and forget the subagent that claimed this dispatch; None when none did."""
+        if not call_id:
+            return None
+        path = self._claimed_dir / _safe_component(root_host_id) / _safe_name(call_id)
+        try:
+            recorded = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        path.unlink(missing_ok=True)
+        agent = recorded.get("agent") if isinstance(recorded, dict) else None
+        return str(agent) if agent else None
+
     def clear_pending_dispatches(self, root_host_id: str) -> None:
         shutil.rmtree(self._dispatches_dir / _safe_component(root_host_id), ignore_errors=True)
+        shutil.rmtree(self._claimed_dir / _safe_component(root_host_id), ignore_errors=True)
 
     def record_worker(
         self, root_host_id: str, agent_host_id: str, dispatcher_host_id: str | None, outcome: str

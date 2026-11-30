@@ -106,8 +106,10 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
 - **Stops are not ends (host fact 7).** A stop only marks the session *stopped*
   (`defer_stop_closure`); the session stays governed, so an agent whose stop another hook vetoed
   keeps working under the harness. It ends when its end is certain: a worker at its dispatch's
-  return (the returned `agentId`), right before H6 evaluates the step, so the worker session has
-  ended at step-ended (core function 10); a turn at the conversation's next prompt, which then
+  return (the returned `agentId`, or, for a return that names none such as a failed dispatch,
+  the subagent that claimed that dispatch at its start), right before H6 evaluates the step, so
+  the worker session has ended at step-ended (core function 10). A return that cannot be
+  attributed either way evaluates nothing: the step stays in flight; a turn at the conversation's next prompt, which then
   opens a new turn; every session at `SessionEnd`.
 - **A framework agent selected on its own is governed (deliberate difference from Copilot).**
   `start-session` admits any agent of the framework's access control list as a root session,
