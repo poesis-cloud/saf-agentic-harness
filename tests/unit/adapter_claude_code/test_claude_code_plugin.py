@@ -300,6 +300,36 @@ def test_concurrent_starts_never_attribute_overlapping_dispatches(tmp_path: Path
         assert tracker.take_claimed_dispatch(SESSION, "toolu_b") is None
 
 
+@pytest.mark.parametrize("windows", [True, False])
+def test_a_claim_retries_a_windows_sharing_violation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: bool
+) -> None:
+    """Windows CI of #42: a concurrent start holding the pending dispatch open makes its
+    deletion fail for a moment (PermissionError). The claim retries it there; elsewhere a
+    PermissionError is real and raised."""
+    from saf_host_adapter import tracker as tracking
+
+    monkeypatch.setattr(tracking, "_WINDOWS", windows)
+    monkeypatch.setattr(tracking, "_SHARING_PAUSE_SECONDS", 0)
+    store = tracking.SessionTracker(tmp_path)
+    store.add_pending_dispatch(SESSION, "toolu_a", "dispatcher", "x:actor")
+    unlink, held = Path.unlink, [2]
+
+    def unlink_while_held(path: Path, *arguments: object, **options: object) -> None:
+        if path.name.endswith("-toolu_a.json") and held[0]:
+            held[0] -= 1
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        unlink(path, *arguments, **options)
+
+    monkeypatch.setattr(Path, "unlink", unlink_while_held)
+    if windows:
+        assert store.claim_pending_dispatch(SESSION, "x:actor", "worker") == "dispatcher"
+        assert store.take_claimed_dispatch(SESSION, "toolu_a") == "worker"
+    else:
+        with pytest.raises(PermissionError):
+            store.claim_pending_dispatch(SESSION, "x:actor", "worker")
+
+
 @pytest.mark.skipif(__import__("os").name == "nt", reason="POSIX shim")
 @pytest.mark.parametrize("override", [False, True])
 def test_the_shim_and_the_launcher_agree_on_the_windows_registry(

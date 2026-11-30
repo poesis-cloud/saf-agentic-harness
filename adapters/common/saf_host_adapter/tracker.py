@@ -20,7 +20,9 @@ import tempfile
 import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Any, Callable, Iterator, TypeVar
+
+T = TypeVar("T")
 
 TURN_ORIGIN = "turn"
 STEP_ORIGIN = "step"
@@ -28,6 +30,12 @@ STEP_ORIGIN = "step"
 # this long was never started (the call failed, was refused, or was interrupted) and must not
 # make a later dispatch of the same agent look ambiguous.
 PENDING_DISPATCH_TTL_SECONDS = 300
+# Windows refuses to delete a file another process holds open, and to open a file being
+# deleted (a sharing violation, raised as PermissionError): concurrent hook processes that
+# claim and drop pending dispatches retry for this long before giving up.
+_WINDOWS = os.name == "nt"
+_SHARING_RETRIES = 100
+_SHARING_PAUSE_SECONDS = 0.01
 # The outcome H1 recorded for a started subagent, read back when its dispatch returns.
 WORKER_REGISTERED = "registered"
 # H1's outcome for a subagent claimed by a dispatch of an ungoverned agent.
@@ -204,13 +212,13 @@ class SessionTracker:
         if not call_id:
             return False
         overlapping = self._claimed_dir / _safe_component(root_host_id) / "overlapping"
-        (overlapping / _safe_name(call_id)).unlink(missing_ok=True)
+        _shared((overlapping / _safe_name(call_id)).unlink, missing_ok=True)
         directory = self._dispatches_dir / _safe_component(root_host_id)
         dropped = False
         if directory.is_dir():
             for entry in directory.glob(f"*-{_safe_name(call_id)}.json"):
                 try:
-                    entry.unlink()
+                    _shared(entry.unlink)
                 except FileNotFoundError:
                     continue
                 dropped = True
@@ -238,10 +246,10 @@ class SessionTracker:
             matching: list[tuple[Path, str]] = []
             for entry in sorted(directory.glob("*.json")):
                 if _stamp(entry) < oldest:
-                    entry.unlink(missing_ok=True)  # never started: expired
+                    _shared(entry.unlink, missing_ok=True)  # never started: expired
                     continue
                 try:
-                    recorded = json.loads(entry.read_text(encoding="utf-8"))
+                    recorded = json.loads(_shared(entry.read_text, encoding="utf-8"))
                 except FileNotFoundError:
                     continue  # a concurrent start claimed it
                 except (OSError, ValueError) as failure:
@@ -273,16 +281,16 @@ class SessionTracker:
                 overlapping.mkdir(parents=True, exist_ok=True)
                 for _, _, call in matching:
                     if call:
-                        (overlapping / _safe_name(call)).touch()
+                        _shared((overlapping / _safe_name(call)).touch)
             entry, dispatcher, call_id = matching[0]
             try:
-                entry.unlink()
+                _shared(entry.unlink)
             except FileNotFoundError:
                 continue  # a concurrent start claimed it: list again
             if call_id:
                 marker = overlapping / _safe_name(call_id)
-                certain = not marker.exists()
-                marker.unlink(missing_ok=True)
+                certain = not _shared(marker.exists)
+                _shared(marker.unlink, missing_ok=True)
                 if agent_host_id and certain:
                     claimed.mkdir(parents=True, exist_ok=True)
                     _write_json(claimed / _safe_name(call_id), {"agent": agent_host_id})
@@ -399,6 +407,19 @@ class SessionTracker:
         if not host_id or "/" in host_id or "\\" in host_id or host_id.startswith("."):
             raise ValueError(f"unsafe host session id: {host_id!r}")
         return self._sessions_dir / f"{host_id}.json"
+
+
+def _shared(operation: Callable[..., T], *arguments: Any, **options: Any) -> T:
+    """Run a file operation, retrying a Windows sharing violation: another hook process
+    holds the file open for a moment. Elsewhere a PermissionError is real and raised."""
+    for attempt in range(_SHARING_RETRIES):
+        try:
+            return operation(*arguments, **options)
+        except PermissionError:
+            if not _WINDOWS or attempt == _SHARING_RETRIES - 1:
+                raise
+            time.sleep(_SHARING_PAUSE_SECONDS)
+    raise AssertionError("unreachable")
 
 
 def _stamp(entry: Path) -> int:
