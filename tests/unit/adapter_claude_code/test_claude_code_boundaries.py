@@ -404,7 +404,8 @@ def test_h6_leaves_the_step_in_flight_when_a_return_cannot_be_attributed(rig: Ri
     rig.open_step()
     rig.fire(in_worker("SubagentStop", stop_hook_active=False))
     rig.tracker.take_claimed_dispatch(SESSION, "toolu_d")  # attribution lost
-    assert rig.fire(_return("toolu_d", None)) is None
+    decision = rig.fire(_return("toolu_d", None))
+    assert "step was not evaluated" in _specific(decision)["additionalContext"]
     assert "check-step-postconditions" not in rig.runner.functions()
     assert any("without an attributable subagent" in line for line in rig.diagnostics)
 
@@ -477,3 +478,74 @@ def test_an_unreadable_pending_dispatch_refuses_the_started_subagent(rig: Rig, t
     record = rig.tracker.read(WORKER)
     assert record is not None and not record.registered
     assert "cannot be read" in record.registration_failure
+
+
+def _start(worker: str) -> dict:
+    return event("SubagentStart", agent_id=worker, agent_type=f"{PLUGIN}:{STEP_ACTOR}")
+
+
+def _failed(tool_use_id: str) -> dict:
+    return main_thread("PostToolUseFailure", tool_name="Agent", tool_use_id=tool_use_id,
+                       tool_input={"subagent_type": f"{PLUGIN}:{STEP_ACTOR}"}, error="crashed")
+
+
+def test_concurrent_dispatches_of_one_actor_are_never_attributed_by_start_order(rig: Rig) -> None:
+    """Review of #42: two dispatches of one actor whose subagents start in reverse order. An
+    identity-less failure must not close the running bound worker nor evaluate its step."""
+    rig.open_turn()
+    rig.fire(dispatch("toolu_a"))
+    rig.fire(dispatch("toolu_b"))
+    rig.fire(_start(OTHER_WORKER))  # toolu_b's subagent, claims toolu_a's pending entry
+    rig.runner.script["start-session"] = build_error_report(
+        "start-session", code="worker-session-bound", message="bound")
+    rig.fire(_start(WORKER))  # toolu_a's subagent, refused as a duplicate
+    assert rig.tracker.read(OTHER_WORKER).registered
+    decision = rig.fire(_failed("toolu_a"))
+    assert "could not be told apart" in _specific(decision)["additionalContext"]
+    assert "end-session" not in rig.runner.functions()
+    assert "check-step-postconditions" not in rig.runner.functions()
+    assert rig.tracker.read(OTHER_WORKER).registered
+    assert any("without an attributable subagent" in line for line in rig.diagnostics)
+    rig.fire(in_worker("SubagentStop", worker=OTHER_WORKER, stop_hook_active=False))
+    rig.fire(_return("toolu_b", OTHER_WORKER))
+    functions = rig.runner.functions()
+    assert functions.count("check-step-postconditions") == 1
+    assert functions.index("end-session") < functions.index("check-step-postconditions")
+    assert rig.tracker.read(OTHER_WORKER) is None
+
+
+def test_a_dispatch_after_concurrent_ones_is_attributed_again(rig: Rig) -> None:
+    """The overlap of earlier concurrent dispatches does not leak onto a later lone one."""
+    rig.open_turn()
+    rig.fire(dispatch("toolu_a"))
+    rig.fire(dispatch("toolu_b"))
+    rig.fire(_start(WORKER))  # overlapping: not attributed
+    rig.fire(_failed("toolu_b"))  # never started: dropped, with its overlap mark
+    assert rig.tracker.take_claimed_dispatch(SESSION, "toolu_a") is None
+    rig.fire(in_worker("SubagentStop", stop_hook_active=False))
+    rig.fire(_return("toolu_a", WORKER))
+    rig.runner.calls.clear()
+    rig.open_step(OTHER_WORKER, "toolu_c")
+    rig.fire(in_worker("SubagentStop", worker=OTHER_WORKER, stop_hook_active=False))
+    rig.fire(_failed("toolu_c"))
+    functions = rig.runner.functions()
+    assert functions.count("check-step-postconditions") == 1
+    assert functions.index("end-session") < functions.index("check-step-postconditions")
+
+
+def test_a_concurrent_dispatch_that_never_started_leaves_the_other_attributable(rig: Rig) -> None:
+    rig.open_turn()
+    rig.fire(dispatch("toolu_a"))
+    rig.fire(dispatch("toolu_b"))
+    rig.fire(_failed("toolu_b"))  # dropped before any start: toolu_a is alone again
+    rig.fire(_start(WORKER))
+    assert rig.tracker.take_claimed_dispatch(SESSION, "toolu_a") == WORKER
+
+
+def test_the_end_of_a_turn_forgets_its_dispatch_attributions(rig: Rig, tmp_path: Path) -> None:
+    rig.open_turn()
+    rig.fire(dispatch("toolu_a"))
+    rig.fire(dispatch("toolu_b"))
+    rig.fire(_start(WORKER))
+    rig.fire(main_thread("Stop", stop_hook_active=False))
+    assert not (tmp_path / "state" / "claimed-dispatches" / SESSION).exists()

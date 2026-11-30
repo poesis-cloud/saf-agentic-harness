@@ -201,6 +201,8 @@ class SessionTracker:
         i.e. its subagent never started (a started subagent claimed it)."""
         if not call_id:
             return False
+        overlapping = self._claimed_dir / _safe_component(root_host_id) / "overlapping"
+        (overlapping / _safe_name(call_id)).unlink(missing_ok=True)
         directory = self._dispatches_dir / _safe_component(root_host_id)
         dropped = False
         if directory.is_dir():
@@ -218,7 +220,10 @@ class SessionTracker:
         """Answer the dispatcher of a subagent of `actor` that just started, and consume it.
 
         With `agent_host_id`, the claimed dispatch's tool call is kept attributed to that
-        subagent (`take_claimed_dispatch`), for a return that does not name it.
+        subagent (`take_claimed_dispatch`), for a return that does not name it. Only when
+        that attribution is certain: subagents of one actor dispatched concurrently by one
+        dispatcher may start in any order, so every call that was pending alongside another
+        of the same actor is marked overlapping, and none of them is attributed.
 
         None when no pending dispatch names that actor. Raises `AmbiguousDispatchError`
         when pending dispatches of that actor come from more than one dispatcher, or when a
@@ -258,20 +263,33 @@ class SessionTracker:
                     f"a '{actor}' subagent started while dispatches of it are pending from "
                     "several agents: its dispatcher cannot be told apart"
                 )
+            claimed = self._claimed_dir / _safe_component(root_host_id)
+            overlapping = claimed / "overlapping"
+            if len(matching) > 1:
+                # Marked before any of them is claimed, so a concurrent start that then sees
+                # one of them alone still finds it overlapping.
+                overlapping.mkdir(parents=True, exist_ok=True)
+                for _, _, call in matching:
+                    if call:
+                        (overlapping / _safe_name(call)).touch()
             entry, dispatcher, call_id = matching[0]
             try:
                 entry.unlink()
             except FileNotFoundError:
                 continue  # a concurrent start claimed it: list again
-            if agent_host_id and call_id:
-                claimed = self._claimed_dir / _safe_component(root_host_id)
-                claimed.mkdir(parents=True, exist_ok=True)
-                _write_json(claimed / _safe_name(call_id), {"agent": agent_host_id})
+            if call_id:
+                marker = overlapping / _safe_name(call_id)
+                certain = not marker.exists()
+                marker.unlink(missing_ok=True)
+                if agent_host_id and certain:
+                    claimed.mkdir(parents=True, exist_ok=True)
+                    _write_json(claimed / _safe_name(call_id), {"agent": agent_host_id})
             return dispatcher
         return None
 
     def take_claimed_dispatch(self, root_host_id: str, call_id: str | None) -> str | None:
-        """Read and forget the subagent that claimed this dispatch; None when none did."""
+        """Read and forget the subagent that claimed this dispatch; None when none did, or
+        when it could not be told apart from a concurrent dispatch of the same actor."""
         if not call_id:
             return None
         path = self._claimed_dir / _safe_component(root_host_id) / _safe_name(call_id)

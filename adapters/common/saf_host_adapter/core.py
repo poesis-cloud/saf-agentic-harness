@@ -1016,7 +1016,12 @@ class Adapter:
                 f"[{self._adapter_id}] {hook.event}: dispatch '{call_id}' returned without "
                 "an attributable subagent: the step stays in flight"
             )
-            return None
+            return self._decisions.settle_context(
+                "This dispatch returned without naming its subagent, and that subagent could "
+                "not be told apart from a concurrent dispatch of the same agent, so the step "
+                "was not evaluated. Dispatch one subagent of an agent at a time; re-resolve "
+                "(resolve-step) once the running subagent ends."
+            )
         if returned is None:
             # No identity in this return: fall back on the event-order markers.
             if self._tracker.consume_ignored_return(host_id):
