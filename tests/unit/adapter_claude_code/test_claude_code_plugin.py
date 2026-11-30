@@ -14,7 +14,8 @@ from claude_rig import ADAPTER_DIR, PLUGIN, SESSION, load_script
 
 ENTRY = load_script("claude_code_entry", "adapter.py")
 RENDER = load_script("claude_code_render_plugin", "render_plugin.py")
-LAUNCHER = load_script("claude_code_launcher", "plugin/launcher.py")
+MODULE = load_script("claude_code_launcher", "plugin/launcher.py")
+LAUNCHER = MODULE.LAUNCHER
 
 
 def _run_entry(event: str, payload: dict, framework_dir: Path) -> tuple[int, str, str]:
@@ -63,9 +64,28 @@ def test_a_malformed_command_line_never_traps_a_stopping_agent(capsys) -> None:
 
 
 def test_the_hook_deadline_stays_inside_the_registered_timeout() -> None:
-    assert ENTRY.hook_deadline("PreToolUse", 0.0) == 90.0
+    assert ENTRY.hook_deadline("PreToolUse", False, 0.0) == 90.0
     with pytest.raises(ValueError):
-        ENTRY.hook_deadline("Notification", 0.0)
+        ENTRY.hook_deadline("Notification", False, 0.0)
+
+
+def test_the_hook_deadline_counts_from_the_launchers_start(tmp_path: Path) -> None:
+    """Issue #44: the time the launcher spent before the adapter ran is spent."""
+    import time
+
+    seen: list[float] = []
+
+    def build(framework_dir, workspace_dir, overrides, deadline):
+        seen.append(deadline)
+        raise RuntimeError("built")
+
+    before = time.monotonic()
+    code = ENTRY.run_hook(
+        ["hook", "--event", "PreToolUse", "--started-at", f"{time.time() - 30:.6f}"],
+        io.BytesIO(b"{}"), io.StringIO(), io.StringIO(), build=build,
+    )
+    assert code == 2
+    assert before + 59 < seen[-1] < time.monotonic() + 61
 
 
 def test_the_rendered_hooks_reach_the_shim_through_the_plugin_root() -> None:
@@ -122,10 +142,10 @@ def _launch(event: str, stdin: io.BytesIO) -> tuple[int, str]:
 
 def test_the_turn_framework_is_the_main_threads_agent_namespace() -> None:
     agent = {"agent_type": f"{PLUGIN}:release-train-engineer"}
-    assert LAUNCHER.turn_framework("UserPromptSubmit", agent) == PLUGIN
-    assert LAUNCHER.turn_framework("PreToolUse", agent) is None
-    assert LAUNCHER.turn_framework("UserPromptSubmit", {**agent, "agent_id": "a1"}) is None
-    assert LAUNCHER.turn_framework("UserPromptSubmit", {"agent_type": "plain"}) is None
+    assert MODULE.turn_framework("UserPromptSubmit", agent) == PLUGIN
+    assert MODULE.turn_framework("PreToolUse", agent) is None
+    assert MODULE.turn_framework("UserPromptSubmit", {**agent, "agent_id": "a1"}) is None
+    assert MODULE.turn_framework("UserPromptSubmit", {"agent_type": "plain"}) is None
 
 
 def test_an_ungoverned_folder_passes_without_running_the_adapter(launcher_env: Path, tmp_path: Path) -> None:
@@ -137,14 +157,14 @@ def test_an_orchestrator_in_an_unmarked_folder_is_told_and_its_intent_recorded(
     launcher_env: Path, tmp_path: Path
 ) -> None:
     entry = LAUNCHER.framework_entry(launcher_env, PLUGIN)
-    LAUNCHER.write_entry(entry, str(tmp_path))
+    MODULE.write_entry(entry, str(tmp_path))
     code, out = _launch(
         "UserPromptSubmit",
         _payload("UserPromptSubmit", tmp_path, agent_type=f"{PLUGIN}:release-train-engineer"),
     )
     assert code == 0
     assert json.loads(out)["hookSpecificOutput"] == {
-        "hookEventName": "UserPromptSubmit", "additionalContext": LAUNCHER.NOT_A_WORKSPACE,
+        "hookEventName": "UserPromptSubmit", "additionalContext": MODULE.NOT_A_WORKSPACE,
     }
     intent = launcher_env / "intents" / SESSION
     assert intent.is_file()
@@ -168,7 +188,7 @@ def test_a_workspace_whose_framework_is_not_registered_denies_tool_calls(
     code, out = _launch("PreToolUse", _payload("PreToolUse", workspace, tool_name="Bash"))
     decision = json.loads(out)["hookSpecificOutput"]
     assert code == 0 and decision["permissionDecision"] == "deny"
-    assert LAUNCHER.NOT_REGISTERED in decision["permissionDecisionReason"]
+    assert MODULE.NOT_REGISTERED in decision["permissionDecisionReason"]
     assert _launch("SessionStart", _payload("SessionStart", workspace)) == (0, "")
 
 
@@ -373,12 +393,14 @@ def test_the_shim_and_the_launcher_agree_on_the_windows_registry(
         environment["SAF_AGENTIC_REGISTRY_DIR"] = str(tmp_path / "explicit")
     from types import SimpleNamespace
 
+    from saf_host_adapter import launcher as core
+
     with monkeypatch.context() as patched:
         # The launcher's Windows branch, without making pathlib Windows-flavoured here.
-        patched.setattr(LAUNCHER, "os", SimpleNamespace(name="nt", environ=environment))
-        registry = LAUNCHER.registry_dir(environment)
+        patched.setattr(core, "os", SimpleNamespace(name="nt", environ=environment))
+        registry = MODULE.registry_dir(environment)
     assert registry == (tmp_path / "explicit" if override else local / "saf-agentic" / "registry")
-    LAUNCHER.write_entry(LAUNCHER.framework_entry(registry, PLUGIN), str(tmp_path))
+    MODULE.write_entry(LAUNCHER.framework_entry(registry, PLUGIN), str(tmp_path))
     payload = json.dumps({"session_id": SESSION, "cwd": str(tmp_path),
                           "agent_type": f"{PLUGIN}:release-train-engineer"})
     done = subprocess.run(["/bin/sh", str(ADAPTER_DIR / "plugin" / "bin" / "saf-hook.sh"),

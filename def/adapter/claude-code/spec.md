@@ -241,8 +241,9 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
 
 ## Fail-closed entry
 
-`adapter.py hook --event <Event>` answers as the Copilot entry does, with one difference forced
-by host fact 7: a bootstrap failure exits **2 at `PreToolUse` only**, and **1** at every other
+`adapter.py hook --event <Event>` answers as the Copilot entry does (both are the shared entry,
+`saf_host_adapter.entry`, given each host's failure rule), with one difference forced by host
+fact 7: a bootstrap failure exits **2 at `PreToolUse` only**, and **1** at every other
 event. Exit 2 elsewhere would trap a stopping agent or erase the user's prompt, and the gating
 event already denies every tool call of a session whose bootstrap is broken. The launcher and
 the shim follow the same rule:
@@ -272,20 +273,26 @@ renders it (`make plugin-claude`):
 | --- | --- |
 | `.claude-plugin/plugin.json` | the manifest: `name`, the harness `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords` |
 | `hooks/hooks.json` | every event of `hooks.yaml`, `sh "${CLAUDE_PLUGIN_ROOT}/bin/saf-hook.sh" <Event>`, with its timeout; tool events take `matcher: "*"` |
-| `VERSION`, `requirements.lock`, `launcher.py`, `bin/saf-hook.sh` | as on Copilot |
+| `VERSION`, `requirements.lock`, `launcher.py`, `bin/saf-hook.sh` | as on Copilot; `launcher.py` is this host's part over the shared launcher core |
 | `harness.py`, `src/`, `contracts/`, `adapters/claude-code/`, `adapters/common/`, `adapters/binding_contract.py` | the harness runtime |
 
 - **The shim** finds Python ≥ 3.10 (`SAF_HARNESS_PYTHON`, `python3`, `python`) and runs
   `launcher.py <Event>`. Without one it decides in shell: it records an orchestrator's intent
   at `UserPromptSubmit`, exits 2 at a governed `PreToolUse`, and warns at `SessionStart`.
-- **The launcher** (stdlib only) records the conversation's **intent** at an orchestrator's
+- **The launcher** (stdlib only; this host's part over the launcher core every host's plugin
+  shares, `adapters/common/saf_host_adapter/launcher.py`) records the conversation's
+  **intent** at an orchestrator's
   `UserPromptSubmit` (its `agent_type` namespace names a registered framework), resolves the
   workspace from the committed `.saf/workspace.yaml` and the framework root from the registry,
   provisions the runtime in `CLAUDE_PLUGIN_DATA` at `SessionStart` only, and applies the
   Copilot plugin mode's *Fail-closed scope* with this host's shapes: a structured `deny` at
   `PreToolUse`, a `systemMessage` warning at `SessionStart`. An orchestrator selected in a
   folder that is not a SAF workspace of its framework gets the `UserPromptSubmit` context "this
-  folder is not a SAF workspace; ask me to initialise it".
+  folder is not a SAF workspace; ask me to initialise it". It keeps the firing inside one
+  budget, as on Copilot: counted from its start against the `timeout` of the event's entry in
+  `hooks/hooks.json`, Git calls and the adapter get only the time left, the adapter counts its
+  deadline from `--started-at`, and a firing out of time is a structured `deny` at
+  `PreToolUse`, a `systemMessage` warning at `SessionStart`, and exit 1 elsewhere.
 - **The registry** is the per-user SAF registry of the Copilot plugin mode, at the same place
   for every reader and writer: `SAF_AGENTIC_REGISTRY_DIR`, else `%LOCALAPPDATA%\saf-agentic\registry`
   on Windows — where Claude Code runs the hooks through Git Bash, so the shell scripts convert
@@ -307,7 +314,7 @@ renders it (`make plugin-claude`):
 
 | Boundary / guarantee | Limitation in this runtime | Fallback |
 | --- | --- | --- |
-| Hook timeout and crashes | A timed-out or crashing hook fails open (host fact 7). | Generous timeouts on gating events; every harness call is stopped at a deadline inside the timeout (25 %, at least 5 s) and becomes a denial; every failure path of the entry, launcher and shim exits 2 at `PreToolUse`. |
+| Hook timeout and crashes | A timed-out or crashing hook fails open (host fact 7). | Generous timeouts on gating events; every harness call is stopped at a deadline inside the timeout (25 %, at least 5 s), counted from the firing's start, and becomes a denial; the launcher bounds its Git calls and the adapter by the same budget and denies before the timeout; every failure path of the entry, launcher and shim exits 2 at `PreToolUse`. |
 | Shell writes (I9) | `Bash` is an unmediated write channel. | As on Copilot: the textual guard (which lets provably read-only commands through), and the core's commit-set check and C6 backstop. |
 | H4 result channel | The answer reaches the model as a hook denial. | As on Copilot: the `RESULT` prefix and the injected hint. |
 | Dispatcher correlation | The dispatcher of a started subagent is inferred, not observed. | Exact for every non-concurrent dispatch; concurrent dispatches of the same agent by several dispatchers refuse the subagent (fail closed). |
