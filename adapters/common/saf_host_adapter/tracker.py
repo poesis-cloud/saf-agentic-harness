@@ -30,6 +30,8 @@ STEP_ORIGIN = "step"
 PENDING_DISPATCH_TTL_SECONDS = 300
 # The outcome H1 recorded for a started subagent, read back when its dispatch returns.
 WORKER_REGISTERED = "registered"
+# H1's outcome for a subagent claimed by a dispatch of an ungoverned agent.
+WORKER_UNGOVERNED = "ungoverned"
 
 
 class TrackerError(RuntimeError):
@@ -317,6 +319,12 @@ class SessionTracker:
             {"dispatcher": dispatcher_host_id or "", "outcome": outcome},
         )
 
+    def has_worker(self, root_host_id: str, agent_host_id: str) -> bool:
+        """Whether H1 recorded an outcome for this subagent (not yet taken by its return)."""
+        return (
+            self._workers_dir / _safe_component(root_host_id) / _safe_component(agent_host_id)
+        ).is_file()
+
     def take_worker(self, root_host_id: str, agent_host_id: str) -> dict[str, str] | None:
         """Read and forget what H1 decided for a returned subagent; None when unknown."""
         path = self._workers_dir / _safe_component(root_host_id) / _safe_component(agent_host_id)
@@ -417,4 +425,13 @@ def _safe_component(host_id: str) -> str:
     return host_id
 
 
-__all__ = ["AmbiguousDispatchError", "TrackerError", "STEP_ORIGIN", "TURN_ORIGIN", "SessionRecord", "SessionTracker"]
+__all__ = [
+    "AmbiguousDispatchError",
+    "TrackerError",
+    "STEP_ORIGIN",
+    "TURN_ORIGIN",
+    "WORKER_REGISTERED",
+    "WORKER_UNGOVERNED",
+    "SessionRecord",
+    "SessionTracker",
+]

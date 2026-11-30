@@ -260,6 +260,46 @@ def test_a_pending_dispatch_that_never_started_expires(tmp_path: Path) -> None:
     assert not list((tmp_path / "dispatches" / SESSION).glob("*.json"))
 
 
+_CLAIM_ON_GO = """
+import sys, time
+from pathlib import Path
+from saf_host_adapter.tracker import SessionTracker
+state, go, agent = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+while not go.exists():
+    time.sleep(0.001)
+print(SessionTracker(state).claim_pending_dispatch(sys.argv[4], "x:actor", agent))
+"""
+
+
+def test_concurrent_starts_never_attribute_overlapping_dispatches(tmp_path: Path) -> None:
+    """Review of #42: two subagents of one actor start at once, in separate hook processes,
+    while both of their dispatches are pending. Each claims a dispatch of the right
+    dispatcher, and neither call is attributed (they may have started in any order)."""
+    import os
+    import sys
+
+    from saf_host_adapter.tracker import SessionTracker
+
+    environment = {**os.environ, "PYTHONPATH": str(ADAPTER_DIR.parent / "common")}
+    for run in range(8):
+        state, go = tmp_path / f"state-{run}", tmp_path / f"go-{run}"
+        tracker = SessionTracker(state)
+        tracker.add_pending_dispatch(SESSION, "toolu_a", "dispatcher", "x:actor")
+        tracker.add_pending_dispatch(SESSION, "toolu_b", "dispatcher", "x:actor")
+        starts = [
+            subprocess.Popen(
+                [sys.executable, "-c", _CLAIM_ON_GO, str(state), str(go), agent, SESSION],
+                stdout=subprocess.PIPE, env=environment,
+            )
+            for agent in ("worker-x", "worker-y")
+        ]
+        go.touch()
+        claimed = [start.communicate(timeout=60)[0].decode().strip() for start in starts]
+        assert claimed == ["dispatcher", "dispatcher"]
+        assert tracker.take_claimed_dispatch(SESSION, "toolu_a") is None
+        assert tracker.take_claimed_dispatch(SESSION, "toolu_b") is None
+
+
 @pytest.mark.skipif(__import__("os").name == "nt", reason="POSIX shim")
 @pytest.mark.parametrize("override", [False, True])
 def test_the_shim_and_the_launcher_agree_on_the_windows_registry(

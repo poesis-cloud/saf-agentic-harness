@@ -5,8 +5,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from claude_rig import (
     HARNESS,
+    WORKSPACE,
     ORCHESTRATOR,
     OTHER_WORKER,
     PLUGIN,
@@ -29,6 +32,7 @@ from claude_code_adapter import renderer
 from harness_stub import build_failing_condition_check
 from claude_code_adapter.core import HARNESS_RESULT
 from saf_host_adapter.payload import HookInput
+from saf_host_adapter.tracker import PENDING_DISPATCH_TTL_SECONDS
 
 
 def _specific(decision) -> dict:
@@ -106,10 +110,71 @@ def test_h1_attributes_the_started_subagent_to_the_dispatch_it_correlates(rig: R
     assert rig.tracker.dispatcher_of(WORKER) == SESSION
 
 
-def test_h1_leaves_a_subagent_no_seen_dispatch_names_ungoverned(rig: Rig) -> None:
+def _write(worker: str = WORKER) -> dict:
+    return in_worker("PreToolUse", worker=worker, tool_name="Write", tool_use_id=f"toolu_w_{worker}",
+                     tool_input={"file_path": f"{WORKSPACE}/notes/x.md", "content": "x"})
+
+
+def _read(worker: str = WORKER) -> dict:
+    return in_worker("PreToolUse", worker=worker, tool_name="Read", tool_use_id=f"toolu_r_{worker}",
+                     tool_input={"file_path": f"{WORKSPACE}/notes/x.md"})
+
+
+def _assert_unattributed(rig: Rig, worker: str = WORKER) -> None:
+    """Fail closed: the subagent's writes are denied, its reads pass, nothing is authorized."""
+    denied = rig.fire(_write(worker))
+    assert _denied(denied) and "not attributed" in _specific(denied)["permissionDecisionReason"]
+    assert rig.fire(_read(worker)) is None
+    assert "check-step-authorization" not in rig.runner.functions()
+    assert rig.tracker.read(worker) is None  # gated, never recorded
+
+
+def test_h1_leaves_a_subagent_no_seen_dispatch_names_unattributed(rig: Rig) -> None:
+    """Review of #42: in a governed conversation, a start that matches no dispatch the adapter
+    let through is never ungoverned."""
     rig.open_turn()
     started = rig.fire(event("SubagentStart", agent_id=WORKER, agent_type=f"{PLUGIN}:{STEP_ACTOR}"))
-    assert started is None and rig.tracker.read(WORKER) is None
+    assert started is None
+    _assert_unattributed(rig)
+
+
+def test_a_worker_starting_after_its_dispatch_expired_is_unattributed(rig: Rig) -> None:
+    """Copilot review of #42: an `Agent` call held past the pending-dispatch expiry (another
+    hook asked for the user's approval) must not start an ungoverned worker."""
+    rig.open_turn()
+    now = rig.tracker._clock()
+    rig.fire(dispatch("toolu_d"))
+    rig.tracker._clock = lambda: now + (PENDING_DISPATCH_TTL_SECONDS + 1) * 1_000_000_000
+    rig.fire(event("SubagentStart", agent_id=WORKER, agent_type=f"{PLUGIN}:{STEP_ACTOR}"))
+    assert rig.runner.functions().count("start-session") == 1  # the turn's only
+    _assert_unattributed(rig)
+
+
+def test_a_subagent_whose_start_hook_never_ran_is_unattributed(rig: Rig) -> None:
+    """A failed or timed-out SubagentStart hook does not block the subagent (host fact 7)."""
+    rig.open_turn()
+    rig.fire(dispatch("toolu_d"))
+    _assert_unattributed(rig)
+
+
+def test_a_subagent_ungoverned_by_h1_stays_ungoverned(rig: Rig) -> None:
+    """Not every recordless subagent is unattributed: a non-framework agent (`not-applicable`)
+    and a subagent an ungoverned agent dispatched were attributed, and stay ungoverned."""
+    rig.open_turn()
+    helper, nested = "a0000000000000001", "a0000000000000002"
+    started = rig.runner.script["start-session"]
+    rig.runner.script["start-session"] = build_report("start-session", status="not-applicable")
+    rig.fire(dispatch("toolu_g", subagent_type="general-purpose"))
+    rig.fire(event("SubagentStart", agent_id=helper, agent_type="general-purpose"))
+    rig.runner.script["start-session"] = started
+    assert rig.tracker.read(helper) is None
+    assert rig.fire(_write(helper)) is None
+    rig.fire(in_worker("PreToolUse", worker=helper, tool_name="Agent", tool_use_id="toolu_n",
+                       tool_input={"subagent_type": f"{PLUGIN}:{STEP_ACTOR}", "prompt": "p",
+                                   "run_in_background": False}))
+    rig.fire(event("SubagentStart", agent_id=nested, agent_type=f"{PLUGIN}:{STEP_ACTOR}"))
+    assert rig.fire(_write(nested)) is None
+    assert "check-step-authorization" not in rig.runner.functions()
 
 
 def test_h1_refuses_a_subagent_whose_dispatcher_is_ambiguous(rig: Rig) -> None:
@@ -549,3 +614,28 @@ def test_the_end_of_a_turn_forgets_its_dispatch_attributions(rig: Rig, tmp_path:
     rig.fire(_start(WORKER))
     rig.fire(main_thread("Stop", stop_hook_active=False))
     assert not (tmp_path / "state" / "claimed-dispatches" / SESSION).exists()
+
+
+@pytest.mark.parametrize("older_fails_first", [True, False])
+def test_a_return_naming_its_worker_concludes_the_step_when_an_older_dispatch_never_started(
+    rig: Rig, older_fails_first: bool
+) -> None:
+    """Copilot review of #42: the subagent of the later dispatch claims the older dispatch's
+    entry; its own entry is still pending at its return, which names the registered worker
+    and must conclude the step, not be taken for a dispatch that never started."""
+    rig.open_turn()
+    rig.fire(dispatch("toolu_a"))
+    rig.fire(dispatch("toolu_b"))
+    rig.fire(_start(WORKER))  # toolu_b's subagent, claims toolu_a's (older) entry
+    assert rig.tracker.read(WORKER).registered
+    if older_fails_first:
+        decision = rig.fire(_failed("toolu_a"))  # never started, names no subagent
+        assert "step was not evaluated" in _specific(decision)["additionalContext"]
+    rig.fire(in_worker("SubagentStop", stop_hook_active=False))
+    rig.fire(_return("toolu_b", WORKER))
+    if not older_fails_first:
+        rig.fire(_failed("toolu_a"))
+    functions = rig.runner.functions()
+    assert functions.count("check-step-postconditions") == 1
+    assert functions.index("end-session") < functions.index("check-step-postconditions")
+    assert rig.tracker.read(WORKER) is None

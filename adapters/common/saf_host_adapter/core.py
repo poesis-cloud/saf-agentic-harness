@@ -43,6 +43,7 @@ from .tracker import (
     STEP_ORIGIN,
     TURN_ORIGIN,
     WORKER_REGISTERED,
+    WORKER_UNGOVERNED,
     AmbiguousDispatchError,
     SessionRecord,
     SessionTracker,
@@ -130,6 +131,10 @@ _ALLOWING = frozenset({"pass", _ALLOWED})
 _PASSING_STEP = frozenset({"pass", _NOT_APPLICABLE})
 _AGENT_INVOCABLE_FUNCTIONS = frozenset({"resolve-step", "resolve-step-model"})
 PLUGIN_UPDATED = "the plugin was updated; start a new session"
+UNATTRIBUTED = (
+    "its start was not attributed to a dispatch the harness let through: the dispatch "
+    "expired or was never seen, or the subagent start hook failed"
+)
 _ATTRIBUTION_FLAGS = ("--session-id", "--parent-session-id")
 _TURN_MARKER = "-t"
 _HARNESS_MENTION = re.compile(r"harness\.py", re.IGNORECASE)
@@ -391,6 +396,10 @@ class Adapter:
             parent_host = self._correlate_dispatcher(hook, agent_id, actor)
         parent = self._tracker.read(parent_host) if parent_host else None
         if parent is None:
+            if correlated and parent_host:
+                # Claimed by a dispatch of an ungoverned agent: ungoverned too, and said so,
+                # so its tool calls are not taken for an unattributed start's.
+                self._note_worker(hook, agent_id, parent_host, WORKER_UNGOVERNED)
             return None
         if agent_id is None:
             return None
@@ -513,9 +522,12 @@ class Adapter:
         self, hook: HookInput, agent_id: Any, dispatcher_host: str | None, outcome: str
     ) -> None:
         """Keep H1's outcome for this subagent where the host reports, at the dispatch's
-        return, which subagent returned (H6 decides by that identity)."""
+        return, which subagent returned (H6 decides by that identity), and where the
+        dispatcher is correlated: a subagent of a governed conversation that H1 left no
+        outcome for was never attributed, and is gated fail closed (`_unattributed`)."""
         root = hook.root_host_id
-        if self._binding.dispatch_result_agent_keys and root and agent_id is not None:
+        noted = self._binding.dispatch_result_agent_keys or self._host.correlate_dispatches
+        if noted and root and agent_id is not None:
             self._tracker.record_worker(
                 root, sanitize_identifier(str(agent_id)), dispatcher_host, outcome
             )
@@ -539,7 +551,7 @@ class Adapter:
         host_id = hook.host_id
         if not host_id:
             return self._decisions.deny(["the tool call carries no host session id"])
-        record = self._tracker.read(host_id)
+        record = self._tracker.read(host_id) or self._unattributed(hook, host_id)
         if record is None:
             return self._gate_ungoverned(hook)
         try:
@@ -604,6 +616,32 @@ class Adapter:
                 self._diagnostic(
                     f"[{self._adapter_id}] could not create the folder of '{raw}': {failure}"
                 )
+
+    def _unattributed(self, hook: HookInput, host_id: str) -> SessionRecord | None:
+        """A subagent of a governed conversation with no record and no H1 outcome is not
+        ungoverned: its start was never attributed to a dispatch the adapter let through
+        (the dispatch expired or was never seen, or the start hook failed, which the host
+        does not block on). It is gated as UNREGISTERED (fail closed), never recorded.
+
+        Hosts whose subagent start names its dispatcher decide this inside start-session.
+        """
+        root = hook.root_host_id
+        if not (self._host.correlate_dispatches and root and host_id != root):
+            return None
+        conversation = self._tracker.read(root)
+        if conversation is None or self._tracker.has_worker(root, host_id):
+            return None
+        actor = self._binding.probe(hook.payload, self._binding.host_step_actor_keys)
+        return SessionRecord(
+            session_id=host_id,
+            agent=self._binding.agent_name(str(actor or "")),
+            origin=STEP_ORIGIN,
+            parent_session_id=conversation.session_id,
+            parent_host_id=root,
+            registration_failure=UNATTRIBUTED,
+            workspace=self._workspace_dir,
+            harness_version=self._harness_version,
+        )
 
     def _gate_ungoverned(self, hook: HookInput) -> Decision:
         """Outside a governed session everything passes — except a harness command, which
@@ -952,8 +990,12 @@ class Adapter:
         never_started = False
         if is_dispatch and self._host.correlate_dispatches and hook.root_host_id:
             # Whatever the dispatching session is, its returned dispatch is no longer pending.
-            # Still pending means no subagent ever started for it.
-            never_started = self._tracker.drop_pending_dispatch(hook.root_host_id, call.call_id)
+            # Still pending means no subagent claimed it, which proves no start only when
+            # the return names none: a subagent of a concurrent dispatch of the same agent
+            # may have claimed the older entry instead. A named subagent decides (H6).
+            never_started = self._tracker.drop_pending_dispatch(
+                hook.root_host_id, call.call_id
+            ) and self._returned_subagent(hook) is None
         record = self._tracker.read(host_id) if host_id else None
         if record is None or not record.registered:
             return None
@@ -991,8 +1033,7 @@ class Adapter:
             if self._tracker.consume_ignored_return(host_id):
                 return None
             return self._settle_step(record)
-        result = self._binding.probe(hook.payload, self._binding.dispatch_result_keys)
-        result = result if isinstance(result, Mapping) else {}
+        result = self._dispatch_result(hook)
         status = self._binding.probe(result, self._binding.dispatch_result_status_keys)
         if isinstance(status, str) and status in self._binding.async_dispatch_statuses:
             self._diagnostic(f"[{self._adapter_id}] {hook.event}: a dispatch returned '{status}'")
@@ -1001,7 +1042,7 @@ class Adapter:
                 "so the step was not evaluated. Dispatch steps synchronously "
                 "(run_in_background: false); re-resolve (resolve-step) once the subagent ends."
             )
-        returned = self._binding.probe(result, self._binding.dispatch_result_agent_keys)
+        returned = self._returned_subagent(hook)
         claimed = (
             self._tracker.take_claimed_dispatch(hook.root_host_id, call_id)
             if self._host.correlate_dispatches and hook.root_host_id
@@ -1018,8 +1059,9 @@ class Adapter:
             )
             return self._decisions.settle_context(
                 "This dispatch returned without naming its subagent, and that subagent could "
-                "not be told apart from a concurrent dispatch of the same agent, so the step "
-                "was not evaluated. Dispatch one subagent of an agent at a time; re-resolve "
+                "not be told apart from another start (a concurrent dispatch of the same agent, "
+                "or a start the harness could not attribute), so the step was not evaluated. "
+                "Dispatch one subagent of an agent at a time; re-resolve "
                 "(resolve-step) once the running subagent ends."
             )
         if returned is None:
@@ -1048,6 +1090,21 @@ class Adapter:
             )
             return None
         return self._settle_step(record)
+
+    def _dispatch_result(self, hook: HookInput) -> Mapping[str, Any]:
+        """The dispatch tool's result object, as the host reports it (empty when none)."""
+        if not self._binding.dispatch_result_keys:
+            return {}
+        result = self._binding.probe(hook.payload, self._binding.dispatch_result_keys)
+        return result if isinstance(result, Mapping) else {}
+
+    def _returned_subagent(self, hook: HookInput) -> Any:
+        """The subagent a dispatch return names (`dispatchResultAgentKeys`), if any."""
+        if not self._binding.dispatch_result_agent_keys:
+            return None
+        return self._binding.probe(
+            self._dispatch_result(hook), self._binding.dispatch_result_agent_keys
+        )
 
     def _settle_write(
         self, hook: HookInput, record: SessionRecord, call: ToolCall

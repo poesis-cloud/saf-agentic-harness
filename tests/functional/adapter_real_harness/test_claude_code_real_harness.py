@@ -223,13 +223,16 @@ def test_a_refused_duplicate_returning_first_never_concludes_the_bound_workers_s
     assert real.git("rev-list", "--count", f"{head}..HEAD") == "1"
 
 
-def test_an_unobserved_dispatch_leaves_its_subagent_ungoverned(real: RealHarness) -> None:
+def test_an_unobserved_dispatch_leaves_its_subagent_unattributed(real: RealHarness) -> None:
     """A subagent start that matches no dispatch the adapter let through is not attributed
-    to any session: it stays ungoverned (no step ref), as with Copilot's `not-applicable`."""
+    to any session (no step ref). In a governed conversation it is never ungoverned: its
+    writes are denied (fail closed; Copilot review of #42)."""
     _open_turn_and_resolve(real)
     assert _fire(real, "SubagentStart", {"agent_id": WORKER_A,
                                          "agent_type": f"{PLUGIN}:{ACTOR}"}) is None
     assert real.step_refs() == []
+    denied = _fire(real, "PreToolUse", _write(real, WORKER_A))
+    assert _denied(denied) and "not attributed" in _specific(denied)["permissionDecisionReason"]
 
 
 def test_an_ambiguous_subagents_return_never_concludes_the_bound_workers_step(

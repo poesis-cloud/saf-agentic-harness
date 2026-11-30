@@ -111,8 +111,9 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
   the worker session has ended at step-ended (core function 10). A claim attributes a call only
   when it was the one pending dispatch of its agent: subagents of concurrent dispatches of one
   agent may start in any order, so none of those calls is attributed. A return that cannot be
-  attributed either way evaluates nothing (the step stays in flight) and tells the agent why; a turn at the conversation's next prompt, which then
-  opens a new turn; every session at `SessionEnd`.
+  attributed either way evaluates nothing (the step stays in flight) and tells the agent why. A
+  turn ends at the conversation's next prompt, which then opens a new turn; every session at
+  `SessionEnd`.
 - **A framework agent selected on its own is governed (deliberate difference from Copilot).**
   `start-session` admits any agent of the framework's access control list as a root session,
   not only workflow orchestrators. On Copilot only orchestrators carry the H0 hooks, so a
@@ -130,8 +131,16 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
   when it is older than 5 minutes (a subagent starts within seconds of its dispatch: an older
   one was never started). A `SubagentStart` claims the oldest pending dispatch of its
   `agent_type`:
-  - none → the subagent was not dispatched by a session the adapter saw: it stays
-    **ungoverned** (as a Copilot `not-applicable`);
+  - none, in a conversation without a turn record → the conversation is ungoverned, and so is
+    the subagent;
+  - none, in a governed conversation → the subagent cannot be attributed: its dispatch expired
+    (for example a call held more than 5 minutes for the user's approval), or was never seen.
+    It is **unattributed**: gated as unregistered (fail closed: its writes and dispatches are
+    denied), never ungoverned. The same holds for a subagent whose `SubagentStart` hook failed
+    or timed out (the host does not block on it): H1 records an outcome for every subagent it
+    attributes (`workers/`), and a subagent of a governed conversation that has neither a
+    record nor an outcome is unattributed at its `PreToolUse`;
+  - a dispatch of an ungoverned agent → the subagent is ungoverned too, and recorded so;
   - pending dispatches of that agent from **several** dispatchers → the subagent cannot be
     attributed: it is recorded **unregistered** under the conversation (fail closed: its writes
     and dispatches are denied);
@@ -141,8 +150,11 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
   An ambiguous start claims no pending dispatch, so the dispatches that made it ambiguous stay
   pending until their own returns (or the 5-minute expiry). Meanwhile every new start of the
   same agent is ambiguous too and refused. This is fail closed: no step is evaluated early (a
-  dispatch still pending at its return evaluates nothing), and the orchestrator re-resolves
-  once the concurrent dispatches have returned.
+  dispatch still pending at its return, whose result names no subagent, evaluates nothing),
+  and the orchestrator re-resolves once the concurrent dispatches have returned. A start may
+  claim the entry of an older dispatch of the same agent that never starts; the later
+  dispatch's entry then stays pending until its return, which names its subagent and is
+  decided by that identity (H6), not taken for a dispatch that never started.
 - **Records** live in the adapter's state folder: `SAF_HARNESS_STATE_DIR`, else
   `$CLAUDE_PLUGIN_DATA/state` in plugin mode, else
   `$XDG_STATE_HOME/saf-agentic-harness/claude-code` (`%LOCALAPPDATA%` on Windows). Stamping,
@@ -162,13 +174,15 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
 - **H6.** The dispatch's result names the subagent that returned and its status
   (`dispatchResultKeys: [tool_response]`, `dispatchResultAgentKeys: [agentId]`,
   `dispatchResultStatusKeys: [status]`). H1 records, for every started subagent, what it decided
-  (registered as this dispatcher's worker, refused, ambiguous, not applicable). A return concludes
-  the step only when its subagent was registered as **this** dispatcher's worker; any other
-  returned subagent — refused, ambiguous, not a framework agent, or never seen — leaves the step in
-  flight for its bound worker (core function 10). A return with status `async_launched`
+  (registered as this dispatcher's worker, refused, ambiguous, not applicable, ungoverned). A
+  return concludes the step only when its subagent was registered as **this** dispatcher's
+  worker; any other returned subagent — refused, ambiguous, not a framework agent, or never
+  seen — leaves the step in flight for its bound worker (core function 10). A return with status `async_launched`
   (`asyncDispatchStatuses`) evaluates nothing and tells the orchestrator to re-resolve once the
-  subagent ends. A return that names no subagent falls back on the event-order markers of the
-  Copilot binding.
+  subagent ends. A return that names no subagent (a failed dispatch) is attributed through the
+  dispatch its subagent claimed at start, when that claim was certain (see *Stops are not
+  ends*); otherwise it evaluates nothing and tells the orchestrator why. The event-order
+  markers of the Copilot binding are not used.
 - **H5.** The write already ran and Claude Code cannot replace a built-in tool's result, so a
   reverted or unvalidated write answers `decision: block` with the `WRITE REJECTED` /
   `WRITE OUTCOME UNKNOWN` text as `reason`, and the retry directive as `additionalContext`.
