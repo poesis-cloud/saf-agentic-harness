@@ -32,6 +32,7 @@ from claude_rig import (
 from claude_code_adapter import renderer
 from harness_stub import build_failing_condition_check
 from claude_code_adapter.core import HARNESS_RESULT
+from saf_host_adapter.core import hold_turn
 from saf_host_adapter.payload import HookInput
 from saf_host_adapter.tracker import PENDING_DISPATCH_TTL_SECONDS
 
@@ -184,6 +185,20 @@ def test_a_turn_whose_prompt_hook_was_cut_short_is_fail_closed(
     assert rig.tracker.read(SESSION).registered
 
 
+def test_a_held_turn_is_fail_closed_until_h0_registers_it(rig: Rig) -> None:
+    """Copilot review of #42: the entry holds the turn before its bootstrap can fail; until
+    H0 registers it, the orchestrator's gated calls are denied."""
+    hold_turn(rig.tracker, SESSION, TURN_SESSION, ORCHESTRATOR, "1.0.0a3")
+    denied = rig.fire(main_thread("PreToolUse", tool_name="Write", tool_use_id="toolu_w",
+                                  tool_input={"file_path": f"{WORKSPACE}/notes/x.md",
+                                              "content": "x"}))
+    assert _denied(denied) and "failed or was cut short" in _specific(denied)["permissionDecisionReason"]
+    rig.open_turn()
+    assert rig.tracker.read(SESSION).registered
+    hold_turn(rig.tracker, SESSION, "other", ORCHESTRATOR, "1.0.0a3")  # never over a record
+    assert rig.tracker.read(SESSION).registered
+
+
 def test_a_registered_worker_without_its_record_is_unattributed(rig: Rig) -> None:
     """Copilot review of #42: only an explicit ungoverned outcome exempts a recordless
     subagent; a registered outcome whose record is missing stays fail closed."""
@@ -281,6 +296,40 @@ def test_h3_resolves_an_upsert_write_by_whether_its_target_exists(rig: Rig, tmp_
                      tool_input={"file_path": str(existing), "old_string": "x", "new_string": "z"})
     rig.fire(edit)
     assert rig.runner.inquiries("check-step-authorization")[-1]["action"] == "update"
+
+
+@pytest.mark.parametrize("exists_at_first", [False, True])
+@pytest.mark.parametrize("second_allowed", [True, False])
+def test_h3_authorizes_an_upsert_again_when_its_target_changed_before_the_lock(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    exists_at_first: bool, second_allowed: bool,
+) -> None:
+    """Copilot review of #42: another step instance promotes the target (creates or deletes
+    it) between the upsert sample and the artifact-lock claim. The action is sampled again
+    once the lock is held, and a changed action must be authorized too."""
+    rig.open_turn()
+    rig.open_step()
+    target = tmp_path / "report.md"
+    if exists_at_first:
+        target.write_text("x", encoding="utf-8")
+    run_function, calls = rig.runner.run_function, []
+
+    def promoted_meanwhile(function: str, inquiry: dict) -> dict:
+        if function == "check-step-authorization":
+            calls.append(inquiry["action"])
+            if len(calls) == 1:
+                target.unlink() if exists_at_first else target.write_text("y", encoding="utf-8")
+            elif not second_allowed:
+                return build_error_report("check-step-authorization", code="denied",
+                                          message="no update privilege")
+        return run_function(function, inquiry)
+
+    monkeypatch.setattr(rig.runner, "run_function", promoted_meanwhile)
+    decision = rig.fire(in_worker("PreToolUse", tool_name="Write", tool_use_id="w",
+                                  tool_input={"file_path": str(target), "content": "z"}))
+    first, second = ("update", "create") if exists_at_first else ("create", "update")
+    assert calls == [first, second]
+    assert _denied(decision) is not second_allowed
 
 
 def test_h3_denies_an_unauthorized_write_and_a_write_without_a_path(rig: Rig) -> None:

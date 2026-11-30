@@ -37,6 +37,26 @@ def test_a_broken_bootstrap_blocks_only_where_the_runtime_can_veto(
     assert "failing closed" in stderr
 
 
+def test_a_prompt_hook_failing_before_h0_holds_the_turn_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Copilot review of #42: a UserPromptSubmit whose bootstrap fails (exit 1, which Claude
+    Code does not block on) leaves an unregistered turn record, never no record."""
+    from saf_host_adapter.layout import resolve_state_dir
+    from saf_host_adapter.tracker import SessionTracker
+
+    monkeypatch.setenv("SAF_HARNESS_STATE_DIR", str(tmp_path / "state"))
+    tracker = SessionTracker(resolve_state_dir("claude-code"))
+    prompt = {"session_id": SESSION, "agent_type": f"{PLUGIN}:orch", "prompt_id": "p-1"}
+    for skipped in ({**prompt, "agent_id": "a1"}, {"session_id": SESSION}):
+        assert _run_entry("UserPromptSubmit", skipped, tmp_path / "missing")[0] == 1
+        assert tracker.read(SESSION) is None
+    assert _run_entry("UserPromptSubmit", prompt, tmp_path / "missing")[0] == 1
+    record = tracker.read(SESSION)
+    assert record is not None and not record.registered and record.agent == "orch"
+    assert record.session_id == f"{SESSION}-tp-1"
+
+
 def test_a_malformed_command_line_never_traps_a_stopping_agent(capsys) -> None:
     assert ENTRY.main(["hook", "--event", "Stop", "--unknown"]) == 1
     assert ENTRY.main(["hook", "--event", "PreToolUse", "--unknown"]) == 2

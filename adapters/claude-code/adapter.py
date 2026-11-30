@@ -44,12 +44,19 @@ try:
     import yaml
 
     from claude_code_adapter import renderer
-    from claude_code_adapter.core import ADAPTER_ID, EVENTS, GATING_EVENT, Adapter
+    from claude_code_adapter.core import (
+        ADAPTER_ID,
+        EVENTS,
+        GATING_EVENT,
+        USER_PROMPT_SUBMIT,
+        Adapter,
+    )
     from claude_code_adapter.renderer import ContextRenderer
     from saf_host_adapter.binding import load_tool_binding
     from saf_host_adapter.invocation import HarnessInvocation
     from saf_host_adapter.layout import resolve_layout, resolve_state_dir
-    from saf_host_adapter.payload import HookInput
+    from saf_host_adapter.core import hold_turn
+    from saf_host_adapter.payload import HookInput, sanitize_identifier
     from saf_host_adapter.runner import SubprocessCommandRunner
     from saf_host_adapter.tracker import SessionTracker
 except Exception as _import_failure:  # noqa: BLE001 - a broken runtime must never fail open
@@ -163,6 +170,32 @@ def require_workspace_root(framework_dir: str | None, root: str) -> None:
         )
 
 
+def hold_orchestrator_turn(event: str, payload: Mapping[str, Any]) -> None:
+    """At a main-thread `UserPromptSubmit` naming an agent, record the turn as not opened
+    yet, BEFORE the configuration and the binding load: a prompt hook failing there exits 1,
+    which Claude Code does not block on, and must not leave the orchestrator recordless,
+    hence ungoverned, at its next tool call. The payload keys are the captured ones
+    (`tools.yaml` cannot be read yet); H0 replaces or deletes the record."""
+    if event != USER_PROMPT_SUBMIT or payload.get("agent_id"):
+        return
+    agent, session = payload.get("agent_type"), payload.get("session_id")
+    if not (isinstance(agent, str) and agent and isinstance(session, str) and session):
+        return
+    host_id = sanitize_identifier(session)
+    stamp = payload.get("prompt_id") or str(time.time_ns() // 1_000_000)
+    try:
+        version: str | None = read_harness_version()
+    except OSError:
+        version = None
+    hold_turn(
+        SessionTracker(resolve_state_dir(ADAPTER_ID)),
+        host_id,
+        f"{host_id}-t{sanitize_identifier(str(stamp))}",
+        agent.rpartition(":")[2],
+        version,
+    )
+
+
 def _hook(event: str, payload: Mapping[str, Any], binding: Any) -> HookInput:
     # Claude Code's subagent start names no dispatcher, and the conversation's session id
     # is shared by every subagent: never take it for the dispatcher.
@@ -181,13 +214,14 @@ def run_hook(
     started = time.monotonic()
     arguments = _parse_arguments(argv)
     try:
-        deadline = hook_deadline(arguments.event, started)
-        if arguments.workspace_root is not None:
-            require_workspace_root(arguments.framework_dir, arguments.workspace_root)
         raw = stdin.read()
         payload = json.loads(raw.decode("utf-8-sig")) if raw.strip() else {}
         if not isinstance(payload, Mapping):
             raise ValueError("the hook payload is not a JSON object")
+        hold_orchestrator_turn(arguments.event, payload)
+        deadline = hook_deadline(arguments.event, started)
+        if arguments.workspace_root is not None:
+            require_workspace_root(arguments.framework_dir, arguments.workspace_root)
         adapter, binding = build(arguments.framework_dir, arguments.workspace_dir, deadline)
         hook = _hook(arguments.event, payload, binding)
         # The session's workspace was fixed when its record was created (adapter spec,

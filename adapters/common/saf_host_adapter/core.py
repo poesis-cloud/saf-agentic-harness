@@ -133,7 +133,9 @@ _PASSING_STEP = frozenset({"pass", _NOT_APPLICABLE})
 _UNGOVERNED_OUTCOMES = frozenset({_NOT_APPLICABLE, WORKER_UNGOVERNED})
 _AGENT_INVOCABLE_FUNCTIONS = frozenset({"resolve-step", "resolve-step-model"})
 PLUGIN_UPDATED = "the plugin was updated; start a new session"
-_TURN_OPENING = "the turn was not opened: its prompt hook was cut short; send the prompt again"
+_TURN_OPENING = (
+    "the turn was not opened: its prompt hook failed or was cut short; send the prompt again"
+)
 UNATTRIBUTED = (
     "its start was not attributed to a dispatch the harness let through: the dispatch "
     "expired or was never seen, or the subagent start hook failed"
@@ -759,18 +761,20 @@ class Adapter:
         except TargetExtractionError as failure:
             return f"write denied (fail closed): {failure}"
         reasons: list[str] = []
+        upsert = call.name in self._binding.upsert_tools
         for path, action in targets:
-            if call.name in self._binding.upsert_tools:
+            if upsert:
                 action = self._upsert_action(path, hook.cwd)
-            report = self._run_safely(
-                "check-step-authorization",
-                {
-                    "sessionId": record.session_id,
-                    "parentSessionId": record.parent_session_id,
-                    "action": action,
-                    "artifactPath": relativize(path, hook.cwd, self._workspace_dir),
-                },
-            )
+            report = self._authorize_write(hook, record, path, action)
+            if upsert and report is not None and read_status(report) in _ALLOWING:
+                # Sampled before the authorization claimed the path's artifact lock: another
+                # step instance may have promoted (created or deleted) it in between. Once
+                # the lock is held nobody else can, so a second sample is final, and a
+                # changed action is authorized too.
+                settled = self._upsert_action(path, hook.cwd)
+                if settled != action:
+                    action = settled
+                    report = self._authorize_write(hook, record, path, action)
             if report is None:
                 reasons.append("check-step-authorization unavailable")
             elif read_status(report) not in _ALLOWING:
@@ -782,6 +786,19 @@ class Adapter:
             ):
                 creations.append(path)
         return "; ".join(reasons) or None
+
+    def _authorize_write(
+        self, hook: HookInput, record: SessionRecord, path: str, action: str
+    ) -> Mapping[str, Any] | None:
+        return self._run_safely(
+            "check-step-authorization",
+            {
+                "sessionId": record.session_id,
+                "parentSessionId": record.parent_session_id,
+                "action": action,
+                "artifactPath": relativize(path, hook.cwd, self._workspace_dir),
+            },
+        )
 
     def _upsert_action(self, raw: str, cwd: str | None) -> str:
         """An upsert tool creates a missing file and updates an existing one."""
@@ -1321,6 +1338,35 @@ class Adapter:
             return None
 
 
+def hold_turn(
+    tracker: SessionTracker,
+    host_id: str,
+    session_id: str,
+    agent: str,
+    harness_version: str | None,
+) -> None:
+    """Record a conversation's turn as not opened yet, unless it has a record already.
+
+    A host entry calls this at the turn-opening event before any step that can fail (its
+    configuration, its binding): a firing that fails there, which the host does not block
+    on, leaves the orchestrator fail closed at its next tool call instead of recordless,
+    hence ungoverned. H0 then replaces the record with the `start-session` outcome, or
+    deletes it on `not-applicable`.
+    """
+    if tracker.read(host_id) is not None:
+        return
+    tracker.write(
+        host_id,
+        SessionRecord(
+            session_id=session_id,
+            agent=agent,
+            origin=TURN_ORIGIN,
+            registration_failure=_TURN_OPENING,
+            harness_version=harness_version,
+        ),
+    )
+
+
 def _camel(kebab: str) -> str:
     head, *rest = kebab.split("-")
     return head + "".join(part[:1].upper() + part[1:] for part in rest)
@@ -1353,4 +1399,5 @@ __all__ = [
     "HostEvents",
     "HostProfile",
     "classify_calls",
+    "hold_turn",
 ]

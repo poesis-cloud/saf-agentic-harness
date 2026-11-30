@@ -103,9 +103,11 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
   the payload names (`hostTurnAgentKeys: [agent_type]`, namespace stripped). No agent-scoped
   hook is needed (host fact 4): a conversation with no selected agent, or whose agent is not a
   framework agent (`start-session` answers `not-applicable`), stays ungoverned. The turn is
-  recorded unregistered before `start-session` runs, so a prompt hook cut short (a timeout,
-  which the host does not block on) leaves the orchestrator fail closed until its next prompt,
-  never ungoverned.
+  recorded unregistered before anything can fail: the entry holds it at a main-thread
+  `UserPromptSubmit` naming an agent, before its configuration and binding load, and H0
+  writes it again before `start-session` runs. A prompt hook that fails or is cut short (exit
+  1 or a timeout, which the host does not block on) leaves the orchestrator fail closed until
+  its next prompt, never ungoverned.
 - **Stops are not ends (host fact 7).** A stop only marks the session *stopped*
   (`defer_stop_closure`); the session stays governed, so an agent whose stop another hook vetoed
   keeps working under the harness. It ends when its end is certain: a worker at its dispatch's
@@ -170,8 +172,12 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
 - **H2.** `syncDispatchFlagKeys: [run_in_background]`: a governed dispatch is denied unless the
   argument is present and `false` (host fact 9).
 - **H3.** `Write` is an **upsert tool** (`upsertTools`): its action is `update` when the target
-  exists and `create` otherwise, per target, at the pre-tool boundary. The missing-folder
-  adaptation of the shared core is harmless here (`Write` creates folders itself).
+  exists and `create` otherwise, per target, at the pre-tool boundary. The sample precedes the
+  artifact-lock claim of `check-step-authorization`, so another step instance may promote
+  (create or delete) the target in between: once the authorization holds the lock, the action
+  is sampled again, and a changed action is authorized too (both must allow). The
+  missing-folder adaptation of the shared core is harmless here (`Write` creates folders
+  itself).
 - **H4.** The request line is parsed with POSIX quoting on every OS (`Bash`). Model-authored
   attribution is denied, as on Copilot. A `resolve-step-model` result also names the host model
   `models.yaml` binds the resolved profile to when it differs from the slug: "dispatch the
