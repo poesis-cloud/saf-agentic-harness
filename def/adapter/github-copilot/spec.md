@@ -10,7 +10,8 @@ The host binding for the **GitHub Copilot agent runtime**, the one runtime three
 
 This document is the adapter's canonical specification. It binds the runtime's **hooks** to
 the boundaries of [`../../core/spec.md`](../../core/spec.md) (Boundary Normalization), and it
-is the harness's only host binding. H0–H7 name those boundaries as bound in
+is one of the harness's host bindings (with [`claude-code`](../claude-code/spec.md), over the
+same shared adapter base `adapters/common/saf_host_adapter`). H0–H7 name those boundaries as bound in
 [Hook → boundary binding](#hook--boundary-binding). The harness function contracts are the
 core's and are not restated here. The class model is
 [`adapter-src-classes.puml`](adapter-src-classes.puml).
@@ -267,9 +268,11 @@ own permission flow still applies to what the harness lets through.
   session whose action opened it"), so it is never a root turn: H0 passes with a diagnostic
   and the agent stays ungoverned (H1 answered `not-applicable` for it, or never fired; an
   H1 error leaves an unregistered step record instead, so H0 never reaches this case).
-- **Effect:** on the first firing with no record, run `start-session --agent <slug>
-  --session-id <sessionId>-t<timestamp>`. On `started`, write the record. On
-  `not-applicable` (not an orchestrator per the framework), write nothing and pass. On any
+- **Effect:** on the first firing with no record, write an UNREGISTERED record ("the turn
+  was not opened"), then run `start-session --agent <slug> --session-id
+  <sessionId>-t<timestamp>`: a firing cut short there (a hook timeout) leaves the session
+  fail closed, never ungoverned. On `started`, write the record. On `not-applicable` (not an
+  orchestrator per the framework), delete it and pass. On any
   other answer (an error report, or no report) write an UNREGISTERED record carrying the
   failure: the session is not ungoverned, its writes and dispatches are denied (see
   *Unregistered sessions*), and the next prompt firing retries the registration.
