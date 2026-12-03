@@ -58,7 +58,9 @@ dispatchModelKeys: [model]
 dispatchModeKeys: []
 asyncDispatchModes: []
 # A dispatch WITHOUT `run_in_background` was observed running in the background
-# (2.1.323: `status: async_launched`): a governed dispatch must say `false` explicitly.
+# (2.1.323 and 2.1.331: `status: async_launched`): a governed dispatch must say `false`
+# explicitly, unless the session disabled background tasks (the host profile's
+# `background_off_variable`).
 syncDispatchFlagKeys: [run_in_background]
 
 # Harness request surface (H4): a shell command naming `harness.py resolve-step[-model]` is a

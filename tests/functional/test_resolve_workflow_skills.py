@@ -120,3 +120,23 @@ class TestResolveWorkflowSkills:
         assert run.report is None
         assert run.exit_code != 0
         assert run.stderr.strip() != ""
+
+
+def test_a_workflow_without_workflow_level_context_resolves_empty_lists(build_harness) -> None:
+    """Issue #40 (and #52): a workflow may declare no workflow-level `skills` or
+    `instructions` (the workflow contract makes both optional). Both functions answer
+    `resolved` with an empty list, journaled within the log-entry contract, so an adapter
+    can mark its context delivered instead of resolving it again at every tool result."""
+    from functional_fixtures import VERIFICATION_WORKFLOW
+
+    bare = {key: value for key, value in VERIFICATION_WORKFLOW.items()
+            if key not in ("skills", "instructions")}
+    harness = build_harness(workflows={"verification": bare})
+    harness.invoke("start-session", sessionId="orchestrator-session", agent="orchestrator")
+
+    for function, key in (("resolve-workflow-skills", "skills"),
+                          ("resolve-workflow-instructions", "instructions")):
+        run = harness.invoke(function, sessionId="orchestrator-session")
+        report = assert_contract_round_trip(harness, run)
+        assert (report["outcome"], report[key]) == ({"status": "resolved"}, [])
+    assert_journal_contract(harness, "orchestrator-session")

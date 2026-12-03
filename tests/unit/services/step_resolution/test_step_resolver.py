@@ -658,6 +658,9 @@ class TestSingleDriver:
 
         assert f"'{ORCHESTRATOR_SESSION}'" in message
         assert "only then" in message and "really gone" in message
+        # Issue #52: the user can tell a live holder from a stale one.
+        assert "last harness activity in this instance was at 2026-08-17T13:01:00Z" in message
+        assert "still running, let it finish" in message
         assert message.endswith(
             f"run: python harness.py end-session --session-id={ORCHESTRATOR_SESSION}"
         )

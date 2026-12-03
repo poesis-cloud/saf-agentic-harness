@@ -217,7 +217,7 @@
     },
     "syncDispatchFlagKeys": {
       "$ref": "#/$defs/keyList",
-      "description": "Boolean dispatch arguments that request background execution. A governed dispatch is denied unless each listed argument is present and false, for hosts that run a dispatch asynchronously when the argument is omitted."
+      "description": "Boolean dispatch arguments that request background execution. A governed dispatch is denied unless each listed argument is present and false, for hosts that run a dispatch asynchronously when the argument is omitted; a missing argument passes only when the session turned the host's background dispatch off (the host profile's background_off_variable)."
     },
     "upsertTools": {
       "description": "Write tools (declared in writeTools) that create a missing file or overwrite an existing one: the action is resolved per target at the pre-tool boundary — create when the path does not exist, update when it does.",

@@ -9,6 +9,7 @@ Claude Code 2.1.323 (tests/functional/adapter_claude_code/fixtures/).
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -97,6 +98,14 @@ def _open_turn_and_resolve(real: RealHarness) -> dict[str, Any]:
     return report
 
 
+def _lift_hold(real: RealHarness) -> None:
+    """Forget H2's one-dispatch claims, to drive a second dispatch of the step in flight to
+    the harness: H2 is a guard in depth, and H1 must still refuse the extra worker on a host
+    that holds no dispatch (Copilot) or a dispatch H2 did not see (issue #52)."""
+    for claims in Path(real.environment["SAF_HARNESS_STATE_DIR"]).rglob("resolution-dispatches"):
+        shutil.rmtree(claims)
+
+
 def _dispatch(tool_use_id: str, background: bool | None = False) -> dict[str, Any]:
     tool_input: dict[str, Any] = {"subagent_type": f"{PLUGIN}:{ACTOR}", "description": "d",
                                   "prompt": "p"}
@@ -165,8 +174,8 @@ def test_a_governed_step_commits_on_its_step_ref_and_promotes_without_a_checkout
 
 
 def test_a_dispatch_without_an_explicit_foreground_flag_is_denied(real: RealHarness) -> None:
-    """Claude Code ran a dispatch that omitted `run_in_background` in the background
-    (observed, 2.1.323): its return could never be evaluated, so it is denied."""
+    """Claude Code runs a dispatch that omits `run_in_background` in the background (observed,
+    2.1.323 and 2.1.331): its return could never be evaluated, so it is denied."""
     _open_turn_and_resolve(real)
     for background in (None, True):
         decision = _fire(real, "PreToolUse", _dispatch("toolu_bg", background))
@@ -193,12 +202,14 @@ def test_a_write_outside_a_step_and_a_shell_write_to_the_workspace_are_denied(
 def test_a_refused_duplicate_returning_first_never_concludes_the_bound_workers_step(
     real: RealHarness,
 ) -> None:
-    """The orchestrator dispatches the resolved step twice. Worker B's registration is
-    refused (`worker-session-bound`) and B returns FIRST: its return does not trigger
+    """The orchestrator dispatches the resolved step twice (past H2's hold, a guard in
+    depth). Worker B's registration is refused
+    (`worker-session-bound`) and B returns FIRST: its return does not trigger
     `check-step-postconditions`; the bound worker A's return concludes and promotes."""
     head = real.git("rev-parse", "HEAD")
     _open_turn_and_resolve(real)
     assert not _denied(_fire(real, "PreToolUse", _dispatch("toolu_a")))
+    _lift_hold(real)
     assert not _denied(_fire(real, "PreToolUse", _dispatch("toolu_b")))
     _fire(real, "SubagentStart", {"agent_id": WORKER_A, "agent_type": f"{PLUGIN}:{ACTOR}"})
     _fire(real, "SubagentStart", {"agent_id": WORKER_B, "agent_type": f"{PLUGIN}:{ACTOR}"})
@@ -221,6 +232,51 @@ def test_a_refused_duplicate_returning_first_never_concludes_the_bound_workers_s
     assert outcome["promotion"]["outcome"] == "promoted"
     assert real.git("rev-parse", "HEAD") == real.git("rev-parse", step_ref)
     assert real.git("rev-list", "--count", f"{head}..HEAD") == "1"
+
+
+def test_h2_holds_the_dispatch_to_the_resolved_step(real: RealHarness) -> None:
+    """Issue #52: while a step is in flight, H2 denies a framework agent that is not the
+    resolved step's actor, and a second dispatch of one resolution; a built-in helper is
+    not a step dispatch. A dispatch's return gives its claim back (second Copilot review of
+    #53): a step it left in flight (no subagent started, or none attributable) gets no new
+    resolution, and must still run."""
+    _open_turn_and_resolve(real)
+    wrong = _dispatch("toolu_w")
+    wrong["tool_input"]["subagent_type"] = f"{PLUGIN}:{ORCHESTRATOR}"
+    assert "not the actor of the resolved step" in _specific(
+        _fire(real, "PreToolUse", wrong))["permissionDecisionReason"]
+    assert not _denied(_fire(real, "PreToolUse", _dispatch("toolu_a")))
+    assert "already dispatched" in _specific(
+        _fire(real, "PreToolUse", _dispatch("toolu_b")))["permissionDecisionReason"]
+    helper = _dispatch("toolu_h")
+    helper["tool_input"]["subagent_type"] = "Explore"
+    assert not _denied(_fire(real, "PreToolUse", helper))
+    _fire(real, "PostToolUseFailure", {**_dispatch("toolu_a"), "error": "interrupted"})
+    assert not _denied(_fire(real, "PreToolUse", _dispatch("toolu_c")))
+    assert "already dispatched" in _specific(
+        _fire(real, "PreToolUse", _dispatch("toolu_d")))["permissionDecisionReason"]
+    _fire(real, "PostToolUse", _returned("toolu_c", "a-subagent-never-registered"))
+    assert not _denied(_fire(real, "PreToolUse", _dispatch("toolu_e")))
+
+
+def test_an_error_answer_keeps_the_hold_of_the_step_in_flight(real: RealHarness) -> None:
+    """Second Copilot review of #53: a `resolve-step` that fails (an unknown workflow)
+    resolves nothing, so the step in flight keeps its hold: H2 still denies another actor
+    and a second dispatch of the same resolution."""
+    _open_turn_and_resolve(real)
+    assert not _denied(_fire(real, "PreToolUse", _dispatch("toolu_a")))
+    failed = _fire(real, "PreToolUse", {
+        "agent_type": f"{PLUGIN}:{ORCHESTRATOR}", "tool_name": "Bash", "tool_use_id": "toolu_e",
+        "tool_input": {"command": f"python {real.harness_root / 'harness.py'} resolve-step "
+                                  "--workflow-slug no-such-workflow", "description": "resolve"}})
+    report = json.loads(_specific(failed)["permissionDecisionReason"].split("\n\n", 1)[1])
+    assert report["outcome"]["status"] not in ("step-resolution", "no-next-step")
+    wrong = _dispatch("toolu_w")
+    wrong["tool_input"]["subagent_type"] = f"{PLUGIN}:{ORCHESTRATOR}"
+    assert "not the actor of the resolved step" in _specific(
+        _fire(real, "PreToolUse", wrong))["permissionDecisionReason"]
+    assert "already dispatched" in _specific(
+        _fire(real, "PreToolUse", _dispatch("toolu_b")))["permissionDecisionReason"]
 
 
 def test_an_unobserved_dispatch_leaves_its_subagent_unattributed(real: RealHarness) -> None:
@@ -247,6 +303,7 @@ def test_an_ambiguous_subagents_return_never_concludes_the_bound_workers_step(
     _fire(real, "SubagentStart", {"agent_id": WORKER_A, "agent_type": f"{PLUGIN}:{ACTOR}"})
     nested = {**_dispatch("toolu_n"), "agent_id": WORKER_A, "agent_type": f"{PLUGIN}:{ACTOR}"}
     assert not _denied(_fire(real, "PreToolUse", nested))
+    _lift_hold(real)
     assert not _denied(_fire(real, "PreToolUse", _dispatch("toolu_b")))
     _fire(real, "SubagentStart", {"agent_id": WORKER_B, "agent_type": f"{PLUGIN}:{ACTOR}"})
     assert _denied(_fire(real, "PreToolUse", _write(real, WORKER_B)))

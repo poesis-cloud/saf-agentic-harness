@@ -39,6 +39,7 @@ from .paths import host_basename, is_within, relativize, resolve_host_path, work
 from .payload import HookInput, MalformedPayloadError, ToolCall, sanitize_identifier
 from .reports import ContextRenderer, describe_report, read_status
 from .runner import CommandRunner, HarnessCommandError
+from .shell_reads import is_read_only
 from .tracker import (
     STEP_ORIGIN,
     TURN_ORIGIN,
@@ -112,6 +113,20 @@ class HostProfile:
     then keeps working. A stop only marks the session stopped; the session ends when its
     end is certain: a worker at its dispatch's return (named by the returned subagent's id),
     a turn at the conversation's next prompt, every session at the host session's end.
+
+    `read_only_shell`: the I9 guard lets through a POSIX shell command that provably only
+    reads (`shell_reads.is_read_only`), even when it names a governed path.
+
+    `govern_unrecorded_sessions`: in a SAF workspace, a session the harness holds no record
+    for (no agent selected, a non-framework agent, an ungoverned subagent) may not write the
+    workspace either, by tool or by shell: workspace writes are the steps' alone.
+
+    `gate_dispatch_on_resolution`: H2 holds a dispatch to the step `resolve-step` answered
+    the session: its agent must be that step's actor, and one dispatch of a resolution at a time.
+
+    `background_off_variable`: an environment variable that, set true for the session, turns
+    the host's background dispatch off; a dispatch without its sync flag (bindings
+    `syncDispatchFlagKeys`) then runs synchronously, and H2 lets it through.
     """
 
     adapter_id: str
@@ -119,6 +134,10 @@ class HostProfile:
     decisions: HostDecisions
     correlate_dispatches: bool = False
     defer_stop_closure: bool = False
+    read_only_shell: bool = False
+    govern_unrecorded_sessions: bool = False
+    gate_dispatch_on_resolution: bool = False
+    background_off_variable: str | None = None
 
 
 _STARTED = "started"
@@ -142,6 +161,9 @@ UNATTRIBUTED = (
 )
 _ATTRIBUTION_FLAGS = ("--session-id", "--parent-session-id")
 _TURN_MARKER = "-t"
+_NAMESPACE = ":"
+_STEP_RESOLUTION = "step-resolution"
+_NO_NEXT_STEP = "no-next-step"
 _HARNESS_MENTION = re.compile(r"harness\.py", re.IGNORECASE)
 # ONE plain invocation: `[&] <python|python3|py|abs interpreter> [-3[.x]] <harness.py> <fn>
 # [--flag [value]]...` — no chaining, piping, redirection, substitution or subexpression.
@@ -356,7 +378,7 @@ class Adapter:
             fits=lambda text: self._decisions.fits_turn_context(text, hook),
         )
         if delivered:
-            self._tracker.write(host_id, record.with_context_injected())
+            self._tracker.update(host_id, SessionRecord.with_context_injected)
         if not context:
             return None
         return self._decisions.turn_context(context, hook)
@@ -494,7 +516,7 @@ class Adapter:
             fits=self._decisions.fits_step_context,
         )
         if delivered:
-            self._tracker.write(step_host, record.with_context_injected())
+            self._tracker.update(step_host, SessionRecord.with_context_injected)
         if not context:
             return None
         return self._decisions.step_context(context)
@@ -589,7 +611,7 @@ class Adapter:
         if reasons:
             return self._decisions.deny(reasons)
         if requests:
-            return self._answer_harness_request(record, requests[0])
+            return self._answer_harness_request(host_id, record, requests[0])
         self._record_dispatches(hook, calls)
         self._prepare_parent_folders(hook, creations)
         return None
@@ -672,20 +694,66 @@ class Adapter:
             # An ungoverned agent inside a governed conversation: its dispatches still
             # count when a started subagent is correlated to its dispatcher.
             self._record_dispatches(hook, calls)
+        reasons: list[str] = []
         for call in calls:
-            if not (
+            if (
                 self._binding.is_mediated_command_tool(call.name) and isinstance(call.args, Mapping)
             ):
-                continue
+                command = self._binding.probe(call.args, self._binding.mediated_command_keys)
+                if isinstance(command, str) and _HARNESS_MENTION.search(command):
+                    return self._decisions.deny(
+                        [
+                            "no governed harness session is open for this agent: the harness "
+                            "commands run only inside an orchestrator session the harness hooks "
+                            "opened (is this an orchestrator agent, and is the folder trusted?)"
+                        ]
+                    )
+            if self._host.govern_unrecorded_sessions:
+                reason = self._gate_unrecorded_write(hook, call)
+                if reason:
+                    reasons.append(reason)
+        return self._decisions.deny(reasons) if reasons else None
+
+    def _writes_workspace(self, path: str, cwd: str | None) -> bool:
+        """Whether a write to `path` lands in the workspace: by its text, or through a
+        symbolic link on the way (the target, or its nearest existing parent for a new file,
+        resolved on disk)."""
+        if is_within(path, cwd, self._workspace_dir):
+            return True
+        if not self._workspace_dir:
+            return False
+        target = os.path.realpath(str(resolve_host_path(path, cwd, self._workspace_dir)))
+        workspace = os.path.realpath(self._workspace_dir)
+        return target == workspace or target.startswith(workspace.rstrip(os.sep) + os.sep)
+
+    def _gate_unrecorded_write(self, hook: HookInput, call: ToolCall) -> str | None:
+        """A session the harness holds no record for may read a SAF workspace, never write
+        it: by a write tool targeting it, or by a shell command that is not provably
+        read-only (I9) and either runs in the workspace or names it. The remedy is to work
+        through an orchestrator."""
+        remedy = (
+            "this session is not governed by the harness, and a SAF workspace is written only "
+            "by a workflow step: select one of the framework's orchestrator agents "
+            "(claude --agent <framework plugin>:<orchestrator>) and ask it"
+        )
+        if self._binding.resolve_write_action(call.name, call.args) is not None:
+            try:
+                targets = self._binding.extract_write_targets(call.name, call.args)
+            except TargetExtractionError as failure:
+                return f"write denied (fail closed): {failure}"
+            inside = [path for path, _ in targets if self._writes_workspace(path, hook.cwd)]
+            return f"write to '{inside[0]}' denied: {remedy}" if inside else None
+        if self._binding.is_guarded_shell_tool(call.name) and isinstance(call.args, Mapping):
             command = self._binding.probe(call.args, self._binding.mediated_command_keys)
-            if isinstance(command, str) and _HARNESS_MENTION.search(command):
-                return self._decisions.deny(
-                    [
-                        "no governed harness session is open for this agent: the harness "
-                        "commands run only inside an orchestrator session the harness hooks "
-                        "opened (is this an orchestrator agent, and is the folder trusted?)"
-                    ]
-                )
+            if not isinstance(command, str):
+                return None
+            reads = self._host.read_only_shell and is_read_only(command)
+            if hook.cwd and self._writes_workspace(hook.cwd, None) and not reads:
+                # Run inside the workspace, any bare name (`> new.md`, `touch x`) writes it.
+                return f"shell command run in the workspace denied: {remedy}"
+            offending = self._find_guarded_path(command, hook.cwd)
+            if offending is not None and not reads:
+                return f"shell command naming '{offending}' denied: {remedy}"
         return None
 
     def _gate_tool_call(
@@ -694,7 +762,7 @@ class Adapter:
         if not record.registered:
             return self._gate_unregistered_call(hook, record, call), None
         if self._binding.is_dispatch_tool(call.name):
-            return self._gate_dispatch(record, call), None
+            return self._gate_dispatch(hook, record, call), None
         if self._binding.resolve_write_action(call.name, call.args) is not None:
             return self._gate_write(hook, record, call, creations), None
         if self._binding.is_mediated_command_tool(call.name) or self._binding.is_guarded_shell_tool(
@@ -723,7 +791,7 @@ class Adapter:
             return f"{HARNESS_REJECTED}: {reason}" if request is not None else rejected
         return None
 
-    def _gate_dispatch(self, record: SessionRecord, call: ToolCall) -> str | None:
+    def _gate_dispatch(self, hook: HookInput, record: SessionRecord, call: ToolCall) -> str | None:
         """H2 — the step's preconditions gate its dispatch; async dispatch is refused."""
         if isinstance(call.args, Mapping):
             mode = self._binding.probe(call.args, self._binding.dispatch_mode_keys)
@@ -733,10 +801,22 @@ class Adapter:
                     "dispatch steps synchronously so their return can be evaluated"
                 )
             for flag in self._binding.sync_dispatch_flag_keys:
-                if call.args.get(flag) is not False:
+                if flag in call.args and call.args[flag] is not False:
                     return (
                         f"'{call.name}' must be dispatched synchronously under the harness: "
-                        f"set '{flag}': false so the step's return can be evaluated"
+                        f"set '{flag}' to the JSON boolean false, unquoted (it arrived as "
+                        f"{json.dumps(call.args[flag])}), so the step's return can be evaluated"
+                    )
+                if flag not in call.args and not self._background_off():
+                    # The host runs a dispatch without the flag in the background. It also
+                    # drops a value it cannot read as a boolean, such as the string "false".
+                    switch = self._host.background_off_variable
+                    return (
+                        f"'{call.name}' must be dispatched synchronously under the harness: "
+                        f"'{flag}' is missing, so the host runs it in the background. Pass the "
+                        "JSON boolean false, unquoted (a value the host cannot read as a "
+                        "boolean, such as the string \"false\", is dropped)"
+                        + (f", or set {switch}=1 for the session" if switch else "")
                     )
         report = self._run_safely(
             "check-step-preconditions",
@@ -745,9 +825,20 @@ class Adapter:
         if report is None:
             return "check-step-preconditions unavailable"
         status = read_status(report)
-        if status == _NOT_APPLICABLE or status in _ALLOWING:
+        if status == _NOT_APPLICABLE:
+            return None
+        if status in _ALLOWING:
+            if self._host.gate_dispatch_on_resolution:
+                return self._hold_to_resolution(hook, record, call)
             return None
         return describe_report(report)
+
+    def _background_off(self) -> bool:
+        """Whether the session turned the host's background dispatch off (its environment,
+        which the hook inherits)."""
+        name = self._host.background_off_variable
+        value = os.environ.get(name, "") if name else ""
+        return value.strip().lower() in ("1", "true", "yes", "on")
 
     def _gate_write(
         self, hook: HookInput, record: SessionRecord, call: ToolCall, creations: list[str]
@@ -827,7 +918,9 @@ class Adapter:
             return self._read_harness_request(hook, command)
         if self._binding.is_guarded_shell_tool(call.name):
             offending = self._find_guarded_path(command, hook.cwd)
-            if offending is not None:
+            if offending is not None and not (
+                self._host.read_only_shell and is_read_only(command)
+            ):
                 return (
                     f"shell command references the governed workspace path '{offending}': "
                     "workspace writes go through the harness's own write boundary "
@@ -897,7 +990,9 @@ class Adapter:
             index += 2
         return None, HarnessRequest(function=function, inquiry=inquiry)
 
-    def _answer_harness_request(self, record: SessionRecord, request: HarnessRequest) -> Decision:
+    def _answer_harness_request(
+        self, host_id: str, record: SessionRecord, request: HarnessRequest
+    ) -> Decision:
         """H4 — run the requested function FOR the observed session and hand its report back
         as the only preToolUse text the agent sees: the deny reason. Attribution is the
         hook's own (the record keyed by the payload's sessionId, with the parent it tracks),
@@ -918,12 +1013,56 @@ class Adapter:
             return self._decisions.deny(
                 [f"{HARNESS_REJECTED}: the harness could not answer (see the hook diagnostics)"]
             )
+        if self._host.gate_dispatch_on_resolution and request.function == "resolve-step":
+            self._remember_resolution(host_id, report)
         rendered = json.dumps(report, ensure_ascii=False, separators=(",", ":"))
         directive = _RESULT_DIRECTIVE.format(function=request.function)
         directive += self._host_model_directive(report)
         return self._decisions.deny(
             [f"{HARNESS_RESULT} ({request.function}): {directive}\n\n{rendered}"]
         )
+
+    def _remember_resolution(self, host_id: str, report: Mapping[str, Any]) -> None:
+        """Keep the step `resolve-step` answered (its actor), for H2 to hold the dispatch to
+        it. `no-next-step` forgets it; an error answer (`step-in-flight`, an unknown
+        workflow…) resolves nothing and leaves it as it is."""
+        status = read_status(report)
+        step = report.get("step") if status == _STEP_RESOLUTION else None
+        actor = step.get("actor") if isinstance(step, Mapping) else None
+        if isinstance(actor, str) and actor:
+            resolution: tuple[str | None, str | None] = (actor, f"r{time.time_ns()}")
+        elif status == _NO_NEXT_STEP:
+            resolution = (None, None)
+        else:
+            return  # an error answer resolves nothing: the step in flight keeps its hold
+        self._tracker.update(host_id, lambda current: current.with_resolution(*resolution))
+
+    def _hold_to_resolution(
+        self, hook: HookInput, record: SessionRecord, call: ToolCall
+    ) -> str | None:
+        """H2 — a framework agent dispatched while a step is in flight must be the actor of
+        the step `resolve-step` answered, one dispatch of a resolution at a time (issue #52).
+        A built-in helper (no plugin namespace) is not a step dispatch and is not held."""
+        agent = (
+            self._binding.probe(call.args, self._binding.dispatch_agent_keys)
+            if isinstance(call.args, Mapping)
+            else None
+        )
+        if not isinstance(agent, str) or _NAMESPACE not in agent or not record.resolved_actor:
+            return None
+        if agent.rpartition(_NAMESPACE)[2] != record.resolved_actor:
+            return (
+                f"'{agent}' is not the actor of the resolved step: the harness resolved it for "
+                f"'{record.resolved_actor}'; dispatch that actor, or ask resolve-step again"
+            )
+        if record.resolution_id and hook.host_id and not self._tracker.claim_resolution_dispatch(
+            hook.host_id, record.resolution_id, call.call_id or ""
+        ):
+            return (
+                f"the resolved step of '{record.resolved_actor}' is already dispatched: one "
+                "dispatch of a resolution at a time; wait for its return"
+            )
+        return None
 
     def _host_model_directive(self, report: Mapping[str, Any]) -> str:
         """`resolve-step-model` names a canonical profile slug; where this host's binding
@@ -1032,6 +1171,13 @@ class Adapter:
         record = self._tracker.read(host_id) if host_id else None
         if record is None or not record.registered:
             return None
+        if is_dispatch and record.resolution_id and host_id:
+            # H2 lets one dispatch of a resolution run at a time: once it returned, a step it
+            # left in flight (never started, interrupted, not attributable) may be dispatched
+            # again, since `resolve-step` answers `step-in-flight` and no new resolution.
+            self._tracker.release_resolution_dispatch(
+                host_id, record.resolution_id, call.call_id or ""
+            )
         decision: dict[str, Any] = {}
         if is_dispatch and never_started:
             # A dispatch that failed before its subagent started delivered no step: it must
@@ -1206,7 +1352,7 @@ class Adapter:
             truncate=True,
         )
         if delivered:
-            self._tracker.write(host_id, record.with_context_injected())
+            self._tracker.update(host_id, SessionRecord.with_context_injected)
         if not context:
             return decision
         return {**decision, **self._decisions.settle_context(joined(context))}
@@ -1245,9 +1391,7 @@ class Adapter:
 
     def _mark_stopped(self, host_id: str) -> None:
         """Keep a stopped session governed until its end is certain (defer_stop_closure)."""
-        record = self._tracker.read(host_id)
-        if record is not None and not record.stopped:
-            self._tracker.write(host_id, record.with_stopped())
+        self._tracker.update(host_id, SessionRecord.with_stopped)
 
     def _close_host_session(self, hook: HookInput) -> Decision:
         """`sessionEnd` closes the host session and every session still open below it."""

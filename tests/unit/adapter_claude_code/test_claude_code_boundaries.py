@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from claude_rig import (
+    CWD,
     HARNESS,
     PROMPT,
     WORKSPACE,
@@ -43,6 +44,11 @@ def _specific(decision) -> dict:
 
 def _denied(decision) -> bool:
     return _specific(decision).get("permissionDecision") == "deny"
+
+
+def _deny_reason(decision) -> str:
+    assert _denied(decision), decision
+    return str(_specific(decision).get("permissionDecisionReason"))
 
 
 def test_every_captured_payload_meets_the_stdin_contract_and_reads_its_session(binding) -> None:
@@ -226,9 +232,16 @@ def test_h1_writes_the_workers_record_before_resolving_its_context(
     assert record is not None and record.registered and not record.context_injected
 
 
+def _write_outside(worker: str) -> dict:
+    return in_worker("PreToolUse", worker=worker, tool_name="Write", tool_use_id=f"toolu_o_{worker}",
+                     tool_input={"file_path": "/home/user/scratch/x.md", "content": "x"})
+
+
 def test_a_subagent_ungoverned_by_h1_stays_ungoverned(rig: Rig) -> None:
     """Not every recordless subagent is unattributed: a non-framework agent (`not-applicable`)
-    and a subagent an ungoverned agent dispatched were attributed, and stay ungoverned."""
+    and a subagent an ungoverned agent dispatched were attributed, and stay ungoverned: no
+    harness function runs for them, and they write freely outside the workspace. Inside it
+    they are denied (issue #52): a SAF workspace is written only by a workflow step."""
     rig.open_turn()
     helper, nested = "a0000000000000001", "a0000000000000002"
     started = rig.runner.script["start-session"]
@@ -237,12 +250,14 @@ def test_a_subagent_ungoverned_by_h1_stays_ungoverned(rig: Rig) -> None:
     rig.fire(event("SubagentStart", agent_id=helper, agent_type="general-purpose"))
     rig.runner.script["start-session"] = started
     assert rig.tracker.read(helper) is None
-    assert rig.fire(_write(helper)) is None
+    assert rig.fire(_write_outside(helper)) is None
+    assert "not governed by the harness" in _deny_reason(rig.fire(_write(helper)))
     rig.fire(in_worker("PreToolUse", worker=helper, tool_name="Agent", tool_use_id="toolu_n",
                        tool_input={"subagent_type": f"{PLUGIN}:{STEP_ACTOR}", "prompt": "p",
                                    "run_in_background": False}))
     rig.fire(event("SubagentStart", agent_id=nested, agent_type=f"{PLUGIN}:{STEP_ACTOR}"))
-    assert rig.fire(_write(nested)) is None
+    assert rig.fire(_write_outside(nested)) is None
+    assert "not governed by the harness" in _deny_reason(rig.fire(_write(nested)))
     assert "check-step-authorization" not in rig.runner.functions()
 
 
@@ -263,14 +278,41 @@ def test_h1_refuses_a_subagent_whose_dispatcher_is_ambiguous(rig: Rig) -> None:
     assert _denied(rig.fire(write))
 
 
-def test_h2_denies_a_dispatch_that_may_run_in_the_background(rig: Rig) -> None:
+def test_h2_denies_a_dispatch_that_may_run_in_the_background(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the boolean false is synchronous; the denial names what arrived. Claude Code
+    2.1.331 runs a dispatch without `run_in_background` in the background, and drops a value
+    it cannot read as a boolean (the string "false" an interactive session's model sent)."""
+    monkeypatch.delenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", raising=False)
     rig.open_turn()
-    for flag in (None, True, "false"):
+    for flag, received in ((True, "true"), ("false", '"false"'), (0, "0")):
         decision = rig.fire(dispatch(run_in_background=flag))
         assert _denied(decision)
-        assert "run_in_background" in _specific(decision)["permissionDecisionReason"]
+        reason = _specific(decision)["permissionDecisionReason"]
+        assert "the JSON boolean false, unquoted" in reason
+        assert f"it arrived as {received}" in reason
+    missing = dispatch("toolu_missing")
+    del missing["tool_input"]["run_in_background"]
+    reason = _specific(rig.fire(missing))["permissionDecisionReason"]
+    assert "is missing, so the host runs it in the background" in reason
+    assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1" in reason
     assert rig.fire(dispatch()) is None
     assert rig.runner.functions().count("check-step-preconditions") == 1
+
+
+@pytest.mark.parametrize("value", ["1", "true"])
+def test_h2_lets_a_dispatch_without_the_flag_through_when_background_is_off(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """With background tasks disabled for the session, Claude Code runs every subagent in
+    the foreground (observed, 2.1.331): a dispatch without the flag is synchronous."""
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", value)
+    rig.open_turn()
+    missing = dispatch("toolu_missing")
+    del missing["tool_input"]["run_in_background"]
+    assert rig.fire(missing) is None
+    assert _denied(rig.fire(dispatch("toolu_true", run_in_background=True)))
 
 
 def test_h2_relays_failing_preconditions(rig: Rig) -> None:
@@ -742,3 +784,90 @@ def test_a_return_naming_its_worker_concludes_the_step_when_an_older_dispatch_ne
     assert functions.count("check-step-postconditions") == 1
     assert functions.index("end-session") < functions.index("check-step-postconditions")
     assert rig.tracker.read(WORKER) is None
+
+
+@pytest.fixture
+def trusted_programs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reading programs resolve to executables the user cannot modify."""
+    from saf_host_adapter import shell_reads
+
+    monkeypatch.setattr(shell_reads, "_trusted", lambda program, which: True)
+
+
+def test_a_session_with_no_agent_reads_but_never_writes_the_workspace(
+    rig: Rig, trusted_programs: None
+) -> None:
+    """Issue #52: a conversation with no selected agent holds no record; in a SAF workspace
+    it may read, and write elsewhere, but never write the workspace, by tool or by shell,
+    nor through a symbolic link into it (Copilot review of #53)."""
+    def plain(tool: str, **tool_input: str) -> dict:
+        return event("PreToolUse", tool_name=tool, tool_use_id=f"toolu_{tool}", tool_input=tool_input)
+
+    denied = [
+        plain("Write", file_path=f"{WORKSPACE}/notes/x.md", content="x"),
+        plain("Edit", file_path=f"{WORKSPACE}/notes/x.md", old_string="a", new_string="b"),
+        plain("Bash", command=f"echo x > {WORKSPACE}/notes/x.md"),
+        plain("Bash", command=f"cp a.md {WORKSPACE}/notes/x.md"),
+    ]
+    for payload in denied:
+        assert "not governed by the harness" in _deny_reason(rig.fire(payload)), payload
+    passed = [
+        plain("Read", file_path=f"{WORKSPACE}/notes/x.md"),
+        plain("Bash", command=f"ls -la {WORKSPACE}/notes && git -C {WORKSPACE} log --oneline -3"),
+        plain("Write", file_path="/home/user/scratch/x.md", content="x"),
+    ]
+    for payload in passed:
+        assert rig.fire(payload) is None, payload
+    assert rig.runner.functions() == []
+
+
+def test_a_session_with_no_agent_only_reads_from_within_the_workspace(
+    rig: Rig, trusted_programs: None
+) -> None:
+    """Second Copilot review of #53: run from the workspace, a bare relative name writes it
+    (`> brand-new.md`, `touch x`) without naming it; only a provably read-only command
+    passes there. The same command run elsewhere writes elsewhere."""
+    def bash(command: str, cwd: str) -> dict:
+        return {**event("PreToolUse", tool_name="Bash", tool_use_id="toolu_b",
+                        tool_input={"command": command}), "cwd": cwd}
+
+    for command in ("echo changed > brand-new.md", "touch brand-new.md", "make"):
+        assert "run in the workspace denied" in _deny_reason(rig.fire(bash(command, WORKSPACE)))
+        assert rig.fire(bash(command, CWD)) is None, command
+    assert rig.fire(bash("ls -la && git log --oneline -3", WORKSPACE)) is None
+    assert "run in the workspace denied" in _deny_reason(rig.fire(bash("rm a.md", f"{WORKSPACE}/notes")))
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="symbolic links need privileges")
+def test_a_session_with_no_agent_cannot_write_the_workspace_through_a_link(
+    rig: Rig, tmp_path
+) -> None:
+    """Copilot review of #53: a link outside the workspace that points into it does not
+    make a write land outside."""
+    workspace = tmp_path / "workspace"
+    (workspace / "notes").mkdir(parents=True)
+    link = tmp_path / "elsewhere"
+    link.symlink_to(workspace, target_is_directory=True)
+    rig.adapter._workspace_dir = str(workspace)  # a workspace that exists on disk
+    linked = rig
+    write = event("PreToolUse", tool_name="Write", tool_use_id="toolu_link",
+                  tool_input={"file_path": f"{link}/notes/new.md", "content": "x"})
+    outside = event("PreToolUse", tool_name="Write", tool_use_id="toolu_out",
+                    tool_input={"file_path": f"{tmp_path}/other/new.md", "content": "x"})
+
+    assert "not governed by the harness" in _deny_reason(linked.fire(write))
+    assert linked.fire(outside) is None
+
+
+def test_a_read_only_shell_command_naming_the_workspace_passes_the_guard(
+    rig: Rig, trusted_programs: None
+) -> None:
+    """Issue #52: the I9 guard lets a provably read-only command through, governed or not;
+    a writing one naming the workspace is still denied."""
+    rig.open_turn()
+    reads = main_thread("PreToolUse", tool_name="Bash", tool_use_id="toolu_ls",
+                        tool_input={"command": f"ls -la {WORKSPACE}/notes/ 2>/dev/null"})
+    writes = main_thread("PreToolUse", tool_name="Bash", tool_use_id="toolu_echo",
+                         tool_input={"command": f"echo x > {WORKSPACE}/notes/x.md"})
+    assert rig.fire(reads) is None
+    assert "references the governed workspace path" in _deny_reason(rig.fire(writes))

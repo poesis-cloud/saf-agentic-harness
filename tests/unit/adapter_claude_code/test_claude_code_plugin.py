@@ -387,3 +387,57 @@ def test_the_shim_and_the_launcher_agree_on_the_windows_registry(
     assert done.returncode == 0, done.stderr
     assert (registry / "intents" / SESSION).is_file()
     assert not (tmp_path / "home" / ".local").exists()
+
+
+_CLOSING_ADAPTER = """
+import json, os, sys, time
+from pathlib import Path
+payload = sys.stdin.buffer.read()
+time.sleep(1.5)
+group = os.getsid(0) if hasattr(os, "getsid") else None
+Path(sys.argv[0]).with_name("closed.json").write_text(
+    json.dumps({"argv": sys.argv[1:], "payload": payload.decode(), "sid": group}))
+"""
+
+
+def test_session_end_closes_in_a_detached_process(
+    launcher_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #52: Claude Code cancels a `SessionEnd` hook past a short budget, which cut the
+    closure short and left the session holding its workflow instance. The launcher answers
+    at once; the closure runs in a process of its own and finishes on its own."""
+    import os
+    import time
+
+    root = tmp_path / "plugin"
+    adapter = root / "adapters" / "claude-code" / "adapter.py"
+    adapter.parent.mkdir(parents=True)
+    adapter.write_text(_CLOSING_ADAPTER, encoding="utf-8")
+    monkeypatch.setattr(LAUNCHER, "PLUGIN_ROOT", root)
+    monkeypatch.setenv("SAF_HARNESS_PYTHON", __import__("sys").executable)
+    framework = tmp_path / "framework"
+    framework.mkdir()
+    LAUNCHER.write_entry(LAUNCHER.framework_entry(launcher_env, PLUGIN), str(framework))
+    workspace = tmp_path / "ws"
+    (workspace / ".saf").mkdir(parents=True)
+    (workspace / ".saf" / "workspace.yaml").write_text(
+        f"framework: {PLUGIN}\nroot: portfolio\n", encoding="utf-8")
+    _git(workspace, "init", "-q")
+    _git(workspace, "-c", "user.name=t", "-c", "user.email=t@t", "add", ".saf")
+    _git(workspace, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+
+    begun = time.monotonic()
+    assert _launch("SessionEnd", _payload("SessionEnd", workspace)) == (0, "")
+    assert time.monotonic() - begun < 1.5
+
+    closed = adapter.with_name("closed.json")
+    deadline = time.monotonic() + 30
+    while not closed.exists():
+        assert time.monotonic() < deadline, "the detached closure never ran"
+        time.sleep(0.1)
+    time.sleep(0.2)
+    record = json.loads(closed.read_text(encoding="utf-8"))
+    assert record["argv"][:3] == ["hook", "--event", "SessionEnd"]
+    assert json.loads(record["payload"])["session_id"] == SESSION
+    if hasattr(os, "getsid"):
+        assert record["sid"] != os.getsid(0)

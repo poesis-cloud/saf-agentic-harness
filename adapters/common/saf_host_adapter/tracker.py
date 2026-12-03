@@ -13,6 +13,7 @@ dispatches the adapter let through, so that event can be correlated to its dispa
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -36,6 +37,10 @@ PENDING_DISPATCH_TTL_SECONDS = 300
 _WINDOWS = os.name == "nt"
 _SHARING_RETRIES = 100
 _SHARING_PAUSE_SECONDS = 0.01
+# A record is read, changed and written under its own lock: concurrent hook processes of one
+# session (parallel tool calls) never erase each other's change. Held for milliseconds.
+_LOCK_TIMEOUT_SECONDS = 10.0
+_LOCK_PAUSE_SECONDS = 0.005
 # The outcome H1 recorded for a started subagent, read back when its dispatch returns.
 WORKER_REGISTERED = "registered"
 # H1's outcome for a subagent claimed by a dispatch of an ungoverned agent.
@@ -74,12 +79,19 @@ class SessionRecord:
     # The host reported the agent's stop, but the session is kept open until its end is
     # certain (hosts where another hook can veto a stop and the agent keeps working).
     stopped: bool = False
+    # The step `resolve-step` last answered this session (H4): its actor, and an id the one
+    # dispatch it allows is claimed under (H2, hosts that gate a dispatch on it).
+    resolved_actor: str | None = None
+    resolution_id: str | None = None
 
     def with_context_injected(self) -> "SessionRecord":
         return replace(self, context_injected=True)
 
     def with_stopped(self) -> "SessionRecord":
         return replace(self, stopped=True)
+
+    def with_resolution(self, actor: str | None, resolution_id: str | None) -> "SessionRecord":
+        return replace(self, resolved_actor=actor, resolution_id=resolution_id)
 
     @property
     def registered(self) -> bool:
@@ -96,6 +108,8 @@ class SessionTracker:
         self._dispatchers_dir = state_dir / "dispatchers"
         self._workers_dir = state_dir / "workers"
         self._claimed_dir = state_dir / "claimed-dispatches"
+        self._resolution_claims_dir = state_dir / "resolution-dispatches"
+        self._locks_dir = state_dir / "locks"
         self._clock = clock
 
     def read(self, host_id: str) -> SessionRecord | None:
@@ -111,6 +125,42 @@ class SessionTracker:
             raise TrackerError(f"session record {path.name} is unreadable: {failure}") from failure
 
     def write(self, host_id: str, record: SessionRecord) -> None:
+        with self._locked(host_id):
+            self._write(host_id, record)
+
+    def update(
+        self, host_id: str, change: Callable[[SessionRecord], SessionRecord]
+    ) -> SessionRecord | None:
+        """Apply `change` to the CURRENT record under the record's lock, so a concurrent
+        writer's field is never erased by a copy read before it; None when there is none."""
+        with self._locked(host_id):
+            record = self.read(host_id)
+            if record is None:
+                return None
+            changed = change(record)
+            if changed != record:
+                self._write(host_id, changed)
+            return changed
+
+    @contextlib.contextmanager
+    def _locked(self, host_id: str) -> Iterator[None]:
+        self._locks_dir.mkdir(parents=True, exist_ok=True)
+        handle = os.open(self._locks_dir / f"{_safe_component(host_id)}.lock",
+                         os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
+            while not _try_lock(handle):
+                if time.monotonic() >= deadline:
+                    raise TrackerError(f"the session record of {host_id!r} stays locked")
+                time.sleep(_LOCK_PAUSE_SECONDS)
+            try:
+                yield
+            finally:
+                _unlock(handle)
+        finally:
+            os.close(handle)
+
+    def _write(self, host_id: str, record: SessionRecord) -> None:
         self._sessions_dir.mkdir(parents=True, exist_ok=True)
         descriptor, temporary = tempfile.mkstemp(dir=self._sessions_dir, suffix=".tmp")
         try:
@@ -124,6 +174,37 @@ class SessionTracker:
     def delete(self, host_id: str) -> None:
         self._path(host_id).unlink(missing_ok=True)
         self.clear_ignored_returns(host_id)
+        shutil.rmtree(self._resolution_claims_dir / _safe_component(host_id), ignore_errors=True)
+
+    def claim_resolution_dispatch(self, host_id: str, resolution_id: str, call_id: str) -> bool:
+        """Claim the one running dispatch a step resolution allows (H2). False when another
+        call holds it: concurrent hook processes race on one exclusive file create."""
+        directory = self._resolution_claims_dir / _safe_component(host_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            descriptor = os.open(
+                directory / _safe_component(resolution_id),
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                0o644,
+            )
+        except FileExistsError:
+            return False
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(call_id)
+        return True
+
+    def release_resolution_dispatch(self, host_id: str, resolution_id: str, call_id: str) -> None:
+        """Give the dispatch claim of a resolution back when the call that holds it returned,
+        whatever its outcome: a step it left in flight gets no new resolution
+        (`resolve-step` answers `step-in-flight`), so it must be dispatchable again."""
+        claim = self._resolution_claims_dir / _safe_component(host_id) / _safe_component(
+            resolution_id
+        )
+        try:
+            if claim.read_text(encoding="utf-8") == call_id:
+                claim.unlink()
+        except FileNotFoundError:
+            pass
 
     def mark_ignored_return(self, dispatcher_host_id: str, agent_host_id: str) -> None:
         """Record a sub-agent whose return must not conclude its dispatcher's step.
@@ -420,6 +501,34 @@ def _shared(operation: Callable[..., T], *arguments: Any, **options: Any) -> T:
                 raise
             time.sleep(_SHARING_PAUSE_SECONDS)
     raise AssertionError("unreachable")
+
+
+def _try_lock(handle: int) -> bool:
+    try:
+        if _WINDOWS:
+            import msvcrt
+
+            os.lseek(handle, 0, os.SEEK_SET)
+            msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _unlock(handle: int) -> None:
+    if _WINDOWS:
+        import msvcrt
+
+        os.lseek(handle, 0, os.SEEK_SET)
+        msvcrt.locking(handle, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def _stamp(entry: Path) -> int:

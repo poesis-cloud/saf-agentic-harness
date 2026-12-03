@@ -78,6 +78,14 @@ CLAUDE_CODE_HOST = HostProfile(
     # Another Stop/SubagentStop hook can veto a stop (`decision: block`): the agent keeps
     # working, so its session must stay governed until its end is certain.
     defer_stop_closure=True,
+    # Issue #52: read-only shell commands pass the I9 guard; a session with no record (no
+    # agent selected) cannot write a SAF workspace; H2 holds a dispatch to the resolved step.
+    read_only_shell=True,
+    govern_unrecorded_sessions=True,
+    gate_dispatch_on_resolution=True,
+    # Set for the session (a settings `env` entry included), it makes every subagent run in
+    # the foreground: a dispatch without `run_in_background` is then synchronous.
+    background_off_variable="CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
 )
 
 
