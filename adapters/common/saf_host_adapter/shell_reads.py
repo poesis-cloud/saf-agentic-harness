@@ -5,53 +5,62 @@ unmediated write channel. A command that provably only reads (`ls`, `cat`, `git 
 let through instead (issue #52): agents list and read the workspace all the time, and a
 refusal there only costs them turns.
 
-"Provably" is conservative. A command is read-only when it parses, holds no command or
-process substitution, no here-document, no background job, no redirection other than to
-`/dev/null` or between descriptors, and every simple command of it, through `;`, `&&`,
-`||` and `|`, is a known reading program used without a writing option. Anything else is
-not read-only, so the guard keeps denying it.
+"Provably" is conservative. A command is read-only when:
+
+- it parses as POSIX words, `#` included as an ordinary character (a comment could hide a
+  following line), and holds no command or process substitution, no here-document, no
+  background job, and no redirection other than to `/dev/null` or between descriptors;
+- every simple command of it, through `;`, `&&`, `||`, `|` and newlines, names a known
+  reading program by its bare name, with no leading variable assignment (`PATH=…`), and
+  that program resolves to an executable the current user cannot modify (so a planted
+  `cat` earlier on the `PATH` does not pass), or is a shell builtin;
+- the program is used without an option or operand that writes or runs something:
+  `sort -o`, `uniq IN OUT`, `find -exec`, `tree -o`, `git -c`, `git diff --ext-diff`…
+
+Anything else is not read-only, and the guard keeps denying it. What this cannot see is a
+helper the configuration of a reading program runs (a Git `core.fsmonitor` or textconv
+driver set in a user-level file): that is the textual guard's documented limit, behind the
+core's commit-set check and C6.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
+import shutil
+from typing import Callable
 
+# Shell builtins: no executable is looked up for them.
+_BUILTINS = frozenset({"cd", "echo", "false", "pwd", "test", "true", "["})
 # Programs that read files or print, and cannot write a file by themselves.
 _READERS = frozenset({
-    "basename", "cat", "cd", "cmp", "cut", "date", "diff", "dirname", "du", "echo", "egrep",
-    "false", "fgrep", "file", "grep", "head", "id", "jq", "ls", "nl", "pwd",
-    "readlink", "realpath", "rg", "sort", "stat", "tail", "test", "tree", "true", "uniq", "wc",
-    "which", "whoami", "[",
+    "basename", "cat", "cmp", "cut", "date", "diff", "dirname", "du", "egrep", "fgrep",
+    "file", "find", "grep", "head", "id", "jq", "ls", "nl", "readlink", "realpath", "rg",
+    "sort", "stat", "tail", "tree", "uniq", "wc", "which", "whoami",
 })
-# Options that make an otherwise reading program write, run, or follow a command.
-_WRITING_OPTIONS = {
-    "find": ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0",
-             "-fprintf", "-fls"),
-    "sort": ("-o", "--output"),
-    "rg": ("--pre",),
-    "diff": ("--output",),
-}
-# Git subcommands that only read the repository.
+# Git subcommands that read the repository.
 _GIT_READERS = frozenset({
-    "blame", "cat-file", "describe", "diff", "for-each-ref", "grep", "log", "ls-files",
-    "ls-tree", "rev-list", "rev-parse", "shortlog", "show", "show-ref", "status",
+    "cat-file", "describe", "diff", "for-each-ref", "log", "ls-tree", "rev-list",
+    "rev-parse", "show", "show-ref", "status",
 })
-# Git options taking a value as the next word, before the subcommand.
-_GIT_VALUED_OPTIONS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
+# Git options that run a program or redirect output, wherever they appear.
+_GIT_EXECUTING = ("--ext-diff", "--textconv", "--filters", "--output", "--exec-path",
+                  "--config-env", "--upload-pack", "--receive-pack")
 _OPERATORS = frozenset({";", "&&", "||", "|"})
 # `2>/dev/null`, `>/dev/null`, `&>/dev/null`, `2>&1`, `>&2`: discarded or merged output.
 _HARMLESS_REDIRECTIONS = re.compile(r"(?:\d*|&)>>?\s*/dev/null\b|\d*>&\d")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
-def is_read_only(command: str) -> bool:
+def is_read_only(command: str, which: Callable[[str], str | None] = shutil.which) -> bool:
     """Whether every part of `command` only reads (see the module docstring)."""
     if any(marker in command for marker in ("$(", "`", "<(", ">(", "<<")):
         return False
     stripped = _HARMLESS_REDIRECTIONS.sub(" ", command)
     lexer = shlex.shlex(stripped.replace("\n", " ; "), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
+    lexer.commenters = ""
     try:
         tokens = list(lexer)
     except ValueError:  # unbalanced quotes: not provably anything
@@ -59,7 +68,7 @@ def is_read_only(command: str) -> bool:
     simple: list[str] = []
     for token in (*tokens, ";"):
         if token in _OPERATORS:
-            if simple and not _reads(simple):
+            if simple and not _reads(simple, which):
                 return False
             simple = []
         elif token and set(token) <= set("();<>|&"):
@@ -69,40 +78,79 @@ def is_read_only(command: str) -> bool:
     return True
 
 
-def _reads(words: list[str]) -> bool:
-    while words and _ASSIGNMENT.match(words[0]):
-        words = words[1:]  # `LC_ALL=C sort`: the assignment only scopes the command
-    if not words:
+def _reads(words: list[str], which: Callable[[str], str | None]) -> bool:
+    program, arguments = words[0], words[1:]
+    if _ASSIGNMENT.match(program) or "/" in program:
+        return False  # `PATH=… cat`, `/tmp/cat`: which executable runs is not established
+    if program in _BUILTINS:
         return True
-    program = words[0].rsplit("/", 1)[-1]
-    if program == "git":
-        return _git_reads(words[1:])
-    if program == "find":
-        return not any(word in _WRITING_OPTIONS["find"] for word in words[1:])
-    if program not in _READERS:
+    if program not in _READERS and program != "git":
         return False
-    writing = _WRITING_OPTIONS.get(program, ())
-    return not any(word == option or word.startswith(option + "=")
-                   for word in words[1:] for option in writing)
+    if not _trusted(program, which):
+        return False
+    if program == "git":
+        return _git_reads(arguments)
+    return _reads_with(program, arguments)
 
 
-def _git_reads(words: list[str]) -> bool:
-    rest = list(words)
+def _trusted(program: str, which: Callable[[str], str | None]) -> bool:
+    """The executable `program` resolves to, and its folder, are not writable here."""
+    located = which(program)
+    if not located:
+        return False
+    real = os.path.realpath(located)
+    return not os.access(real, os.W_OK) and not os.access(os.path.dirname(real), os.W_OK)
+
+
+def _reads_with(program: str, arguments: list[str]) -> bool:
+    if program == "find":
+        return not any(word in ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint",
+                                "-fprint0", "-fprintf", "-fls") for word in arguments)
+    if program == "sort":
+        return not any(
+            word.startswith(("--output", "--temporary-directory", "--compress-program", "-T"))
+            or (word.startswith("-") and not word.startswith("--") and "o" in word)
+            for word in arguments
+        )
+    if program == "uniq":
+        # `uniq [OPTION]... [INPUT [OUTPUT]]`: a second operand is written.
+        operands, skip = 0, False
+        for word in arguments:
+            if skip:
+                skip = False
+            elif word in ("-f", "-s", "-w"):
+                skip = True
+            elif not word.startswith("-") or word == "-":
+                operands += 1
+        return operands <= 1
+    if program == "tree":
+        return not any(word == "-o" or word.startswith("-o") for word in arguments)
+    if program == "file":
+        return not any(word in ("-C", "--compile") for word in arguments)
+    if program == "rg":
+        return not any(word.startswith("--pre") for word in arguments)
+    return True
+
+
+def _git_reads(arguments: list[str]) -> bool:
+    rest = list(arguments)
     while rest and rest[0].startswith("-"):
         option = rest.pop(0)
-        if option in _GIT_VALUED_OPTIONS and rest:
+        if option == "-C" and rest:
             rest.pop(0)
+        elif option not in ("--no-pager", "-P"):
+            return False  # `-c key=value`, `--git-dir`…: the configuration could run a helper
     if not rest:
         return False
-    subcommand, arguments = rest[0], rest[1:]
-    if any(word == "--output" or word.startswith("--output=") for word in arguments):
+    subcommand, options = rest[0], rest[1:]
+    if any(word.startswith(_GIT_EXECUTING) for word in options):
         return False
     if subcommand in _GIT_READERS:
         return True
     if subcommand == "config":
         # `git config <key>` and `--get*` / `--list` read; a value or any other mode writes.
-        flags = [word for word in arguments if word.startswith("-")]
-        names = [word for word in arguments if not word.startswith("-")]
+        flags = [word for word in options if word.startswith("-")]
+        names = [word for word in options if not word.startswith("-")]
         reading = any(flag.startswith("--get") or flag in ("--list", "-l") for flag in flags)
         scopes = {"--global", "--local", "--system", "--show-origin", "--show-scope"}
         return reading or (len(names) == 1 and set(flags) <= scopes)

@@ -170,8 +170,9 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
   harness holds no record for (no agent selected, a non-framework agent, a subagent an
   ungoverned agent dispatched or H1 found not applicable) runs no harness function, and may
   read the workspace and write elsewhere. It may not write the workspace: a write tool
-  targeting it, or a shell command naming it that does not provably only read, is denied with
-  the remedy (select an orchestrator agent). Workspace writes stay the steps' alone.
+  targeting it (by its path, or through a symbolic link resolved on disk), or a shell command
+  naming it that does not provably only read, is denied with the remedy (select an
+  orchestrator agent). Workspace writes stay the steps' alone.
 
 ## Binding specifics
 
@@ -192,10 +193,15 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
   dispatch and is not held. H1 still refuses any extra worker (fail closed); H2 spares the
   run that worker.
 - **I9 read-only commands.** The shell guard lets through a command that provably only reads,
-  even when it names a governed path: it parses, holds no substitution, here-document,
-  background job, or redirection other than to `/dev/null`, and each simple command of it is a
-  reading program (`ls`, `cat`, `grep`, `find` without `-exec`/`-delete`, `git status`/`log`/
-  `show`/`diff`, `git config <key>`…) without a writing option. Anything else is still denied.
+  even when it names a governed path: it parses (`#` taken literally, so a comment cannot hide
+  a line), holds no substitution, here-document, background job, or redirection other than to
+  `/dev/null`, and each simple command of it is a reading program named by its bare name, with
+  no leading assignment, that resolves to an executable the user cannot modify (`ls`, `cat`,
+  `grep`, `find` without `-exec`/`-delete`, `git status`/`log`/`show`/`diff` without `-c`,
+  `--ext-diff` or `--textconv`, `git config <key>`…), used without a writing option or operand
+  (`sort -o`, `uniq IN OUT`, `tree -o`). Anything else is still denied. A helper that a reading
+  program's own configuration runs (a Git `core.fsmonitor` or textconv driver set in a
+  user-level file) is beyond a textual guard, as before: the commit-set check and C6 remain.
 - **H4.** The request line is parsed with POSIX quoting on every OS (`Bash`). Model-authored
   attribution is denied, as on Copilot. A `resolve-step-model` result also names the host model
   `models.yaml` binds the resolved profile to when it differs from the slug: "dispatch the

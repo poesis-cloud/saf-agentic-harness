@@ -372,7 +372,7 @@ class Adapter:
             fits=lambda text: self._decisions.fits_turn_context(text, hook),
         )
         if delivered:
-            self._tracker.write(host_id, record.with_context_injected())
+            self._tracker.update(host_id, SessionRecord.with_context_injected)
         if not context:
             return None
         return self._decisions.turn_context(context, hook)
@@ -510,7 +510,7 @@ class Adapter:
             fits=self._decisions.fits_step_context,
         )
         if delivered:
-            self._tracker.write(step_host, record.with_context_injected())
+            self._tracker.update(step_host, SessionRecord.with_context_injected)
         if not context:
             return None
         return self._decisions.step_context(context)
@@ -708,6 +708,18 @@ class Adapter:
                     reasons.append(reason)
         return self._decisions.deny(reasons) if reasons else None
 
+    def _writes_workspace(self, path: str, cwd: str | None) -> bool:
+        """Whether a write to `path` lands in the workspace: by its text, or through a
+        symbolic link on the way (the target, or its nearest existing parent for a new file,
+        resolved on disk)."""
+        if is_within(path, cwd, self._workspace_dir):
+            return True
+        if not self._workspace_dir:
+            return False
+        target = os.path.realpath(str(resolve_host_path(path, cwd, self._workspace_dir)))
+        workspace = os.path.realpath(self._workspace_dir)
+        return target == workspace or target.startswith(workspace.rstrip(os.sep) + os.sep)
+
     def _gate_unrecorded_write(self, hook: HookInput, call: ToolCall) -> str | None:
         """A session the harness holds no record for may read a SAF workspace, never write
         it: by a write tool targeting it, or by a shell command naming it that is not
@@ -722,8 +734,7 @@ class Adapter:
                 targets = self._binding.extract_write_targets(call.name, call.args)
             except TargetExtractionError as failure:
                 return f"write denied (fail closed): {failure}"
-            inside = [path for path, _ in targets
-                      if is_within(path, hook.cwd, self._workspace_dir)]
+            inside = [path for path, _ in targets if self._writes_workspace(path, hook.cwd)]
             return f"write to '{inside[0]}' denied: {remedy}" if inside else None
         if self._binding.is_guarded_shell_tool(call.name) and isinstance(call.args, Mapping):
             command = self._binding.probe(call.args, self._binding.mediated_command_keys)
@@ -975,7 +986,7 @@ class Adapter:
                 [f"{HARNESS_REJECTED}: the harness could not answer (see the hook diagnostics)"]
             )
         if self._host.gate_dispatch_on_resolution and request.function == "resolve-step":
-            self._remember_resolution(host_id, record, report)
+            self._remember_resolution(host_id, report)
         rendered = json.dumps(report, ensure_ascii=False, separators=(",", ":"))
         directive = _RESULT_DIRECTIVE.format(function=request.function)
         directive += self._host_model_directive(report)
@@ -983,18 +994,16 @@ class Adapter:
             [f"{HARNESS_RESULT} ({request.function}): {directive}\n\n{rendered}"]
         )
 
-    def _remember_resolution(
-        self, host_id: str, record: SessionRecord, report: Mapping[str, Any]
-    ) -> None:
+    def _remember_resolution(self, host_id: str, report: Mapping[str, Any]) -> None:
         """Keep the step `resolve-step` answered (its actor), for H2 to hold the dispatch to
         it; any other answer forgets the previous one."""
         step = report.get("step") if read_status(report) == _STEP_RESOLUTION else None
         actor = step.get("actor") if isinstance(step, Mapping) else None
         if isinstance(actor, str) and actor:
-            record = record.with_resolution(actor, f"r{time.time_ns()}")
+            resolution: tuple[str | None, str | None] = (actor, f"r{time.time_ns()}")
         else:
-            record = record.with_resolution(None, None)
-        self._tracker.write(host_id, record)
+            resolution = (None, None)
+        self._tracker.update(host_id, lambda current: current.with_resolution(*resolution))
 
     def _hold_to_resolution(
         self, hook: HookInput, record: SessionRecord, call: ToolCall
@@ -1304,7 +1313,7 @@ class Adapter:
             truncate=True,
         )
         if delivered:
-            self._tracker.write(host_id, record.with_context_injected())
+            self._tracker.update(host_id, SessionRecord.with_context_injected)
         if not context:
             return decision
         return {**decision, **self._decisions.settle_context(joined(context))}
@@ -1343,9 +1352,7 @@ class Adapter:
 
     def _mark_stopped(self, host_id: str) -> None:
         """Keep a stopped session governed until its end is certain (defer_stop_closure)."""
-        record = self._tracker.read(host_id)
-        if record is not None and not record.stopped:
-            self._tracker.write(host_id, record.with_stopped())
+        self._tracker.update(host_id, SessionRecord.with_stopped)
 
     def _close_host_session(self, hook: HookInput) -> Decision:
         """`sessionEnd` closes the host session and every session still open below it."""

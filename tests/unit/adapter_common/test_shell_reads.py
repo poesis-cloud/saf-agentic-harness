@@ -2,11 +2,23 @@
 
 from __future__ import annotations
 
+import os
+import sys
+from pathlib import Path
+
 import pytest
 
+from saf_host_adapter import shell_reads
 from saf_host_adapter.shell_reads import is_read_only
 
 WS = "/tmp/saf-ws"
+
+
+@pytest.fixture(autouse=True)
+def trusted_programs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every program resolves to an executable the user cannot modify (see the dedicated
+    test of that check below, POSIX only)."""
+    monkeypatch.setattr(shell_reads, "_trusted", lambda program, which: True)
 
 
 @pytest.mark.parametrize(
@@ -22,7 +34,7 @@ WS = "/tmp/saf-ws"
         "find . -path ./.git -prune -o -type f -print | head -100",
         f"ls -la {WS}/portfolio/ 2>/dev/null; cat {WS}/portfolio/x.md",
         "cd portfolio && grep -rn owner . | sort | uniq -c",
-        "LC_ALL=C sort portfolio/a.md",
+        "sort -rn -k2 portfolio/a.md | uniq -c",
         f"git -C {WS} log --oneline -3 && git -C {WS} status --short 2>&1",
         "wc -l portfolio/*.md >/dev/null",
     ],
@@ -56,7 +68,46 @@ def test_a_command_that_only_reads_is_read_only(command: str) -> None:
         "cat 'unbalanced",
         "xargs rm < list.txt",
         "env rm portfolio/x.md",
+        # Copilot review of #53: a comment must not hide the next line.
+        "cat portfolio/a.md # read\nprintf changed > portfolio/b.md",
+        # Which executable runs must be established: no path, no leading assignment.
+        "/tmp/cat portfolio/a.md",
+        "./cat portfolio/a.md",
+        "PATH=/tmp cat portfolio/a.md",
+        "LC_ALL=C sort portfolio/a.md",
+        # Writing operands and clustered options.
+        "uniq portfolio/a.md portfolio/b.md",
+        "sort -oportfolio/b.md portfolio/a.md",
+        "sort -uo portfolio/b.md portfolio/a.md",
+        "sort --compress-program=./writer portfolio/a.md",
+        "tree -o portfolio/tree.txt",
+        "file -C -m portfolio/magic",
+        # Git configuration and helpers that run a program.
+        "git -c diff.external=./writer diff --ext-diff -- portfolio/a.md",
+        "git --config-env=diff.external=WRITER diff -- portfolio/a.md",
+        "git diff --ext-diff -- portfolio/a.md",
+        "git log -p --textconv -- portfolio/a.md",
+        "git --git-dir=elsewhere log",
+        "git -C portfolio checkout -- a.md",
     ],
 )
 def test_a_command_that_might_write_is_not_read_only(command: str) -> None:
     assert not is_read_only(command)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_an_executable_the_user_can_modify_is_not_trusted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Copilot review of #53: a `cat` planted in a folder the user can write (earlier on the
+    `PATH`) runs whatever it holds, so it never earns the exemption."""
+    monkeypatch.undo()
+    planted = tmp_path / "cat"
+    planted.write_text("#!/bin/sh\n", encoding="utf-8")
+    planted.chmod(0o755)
+
+    assert not is_read_only("cat portfolio/a.md", which=lambda program: str(planted))
+    assert is_read_only("cat portfolio/a.md", which=lambda program: "/bin/cat") is (
+        not os.access(os.path.realpath("/bin/cat"), os.W_OK)
+    )
+    assert not is_read_only("cat portfolio/a.md", which=lambda program: None)

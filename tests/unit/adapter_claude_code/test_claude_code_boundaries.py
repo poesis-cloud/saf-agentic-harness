@@ -758,9 +758,20 @@ def test_a_return_naming_its_worker_concludes_the_step_when_an_older_dispatch_ne
     assert rig.tracker.read(WORKER) is None
 
 
-def test_a_session_with_no_agent_reads_but_never_writes_the_workspace(rig: Rig) -> None:
+@pytest.fixture
+def trusted_programs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reading programs resolve to executables the user cannot modify."""
+    from saf_host_adapter import shell_reads
+
+    monkeypatch.setattr(shell_reads, "_trusted", lambda program, which: True)
+
+
+def test_a_session_with_no_agent_reads_but_never_writes_the_workspace(
+    rig: Rig, trusted_programs: None
+) -> None:
     """Issue #52: a conversation with no selected agent holds no record; in a SAF workspace
-    it may read, and write elsewhere, but never write the workspace, by tool or by shell."""
+    it may read, and write elsewhere, but never write the workspace, by tool or by shell,
+    nor through a symbolic link into it (Copilot review of #53)."""
     def plain(tool: str, **tool_input: str) -> dict:
         return event("PreToolUse", tool_name=tool, tool_use_id=f"toolu_{tool}", tool_input=tool_input)
 
@@ -782,7 +793,30 @@ def test_a_session_with_no_agent_reads_but_never_writes_the_workspace(rig: Rig) 
     assert rig.runner.functions() == []
 
 
-def test_a_read_only_shell_command_naming_the_workspace_passes_the_guard(rig: Rig) -> None:
+@pytest.mark.skipif(__import__("os").name == "nt", reason="symbolic links need privileges")
+def test_a_session_with_no_agent_cannot_write_the_workspace_through_a_link(
+    rig: Rig, tmp_path
+) -> None:
+    """Copilot review of #53: a link outside the workspace that points into it does not
+    make a write land outside."""
+    workspace = tmp_path / "workspace"
+    (workspace / "notes").mkdir(parents=True)
+    link = tmp_path / "elsewhere"
+    link.symlink_to(workspace, target_is_directory=True)
+    rig.adapter._workspace_dir = str(workspace)  # a workspace that exists on disk
+    linked = rig
+    write = event("PreToolUse", tool_name="Write", tool_use_id="toolu_link",
+                  tool_input={"file_path": f"{link}/notes/new.md", "content": "x"})
+    outside = event("PreToolUse", tool_name="Write", tool_use_id="toolu_out",
+                    tool_input={"file_path": f"{tmp_path}/other/new.md", "content": "x"})
+
+    assert "not governed by the harness" in _deny_reason(linked.fire(write))
+    assert linked.fire(outside) is None
+
+
+def test_a_read_only_shell_command_naming_the_workspace_passes_the_guard(
+    rig: Rig, trusted_programs: None
+) -> None:
     """Issue #52: the I9 guard lets a provably read-only command through, governed or not;
     a writing one naming the workspace is still denied."""
     rig.open_turn()
