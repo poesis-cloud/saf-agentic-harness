@@ -41,6 +41,8 @@ def trusted_programs(monkeypatch: pytest.MonkeyPatch) -> None:
         "[ -f portfolio/a.md ] && cat portfolio/a.md",
         "git log --format='%h {%s}' -3",
         "sort --reverse portfolio/a.md",
+        # Replay of the test plan: a subagent's first look at the workspace.
+        "git log --oneline -5 && git ls-files && cat .saf/workspace.yaml 2>/dev/null",
     ],
 )
 def test_a_command_that_only_reads_is_read_only(command: str) -> None:

@@ -46,7 +46,7 @@ _READERS = frozenset({
 })
 # Git subcommands that read the repository.
 _GIT_READERS = frozenset({
-    "cat-file", "describe", "diff", "for-each-ref", "log", "ls-tree", "rev-list",
+    "cat-file", "describe", "diff", "for-each-ref", "log", "ls-files", "ls-tree", "rev-list",
     "rev-parse", "show", "show-ref", "status",
 })
 # Git options that run a program or redirect output, wherever they appear.
