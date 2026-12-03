@@ -83,6 +83,9 @@ CLAUDE_CODE_HOST = HostProfile(
     read_only_shell=True,
     govern_unrecorded_sessions=True,
     gate_dispatch_on_resolution=True,
+    # Set for the session (a settings `env` entry included), it makes every subagent run in
+    # the foreground: a dispatch without `run_in_background` is then synchronous.
+    background_off_variable="CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
 )
 
 

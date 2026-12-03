@@ -65,9 +65,13 @@ as written, with this runtime's event and field names.
    (`notebook_path`). Shell: `Bash` (`command`, `description`), on every OS. Search: `Grep`,
    `Glob`. Dispatch: `Agent` (`subagent_type`, `description`, `prompt`, optional `model`,
    `run_in_background`). Also `Skill`, `AskUserQuestion` and MCP tools.
-9. **Dispatch mode.** A dispatch without `run_in_background` was observed running in the
-   background (`tool_response.status: "async_launched"`); with `run_in_background: false` it
-   runs synchronously.
+9. **Dispatch mode.** A dispatch without `run_in_background` runs in the background
+   (`tool_response.status: "async_launched"`, observed on 2.1.323 and 2.1.331); with
+   `run_in_background: false` it runs synchronously. A value Claude Code cannot read as a
+   boolean is dropped before the hook: an interactive session's model sent the string
+   `"false"`, the hook saw no argument, and the agent ran in the background. With
+   `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` (environment or settings `env`), every subagent
+   runs in the foreground, and the hook sees the variable.
 10. **Models.** The `Agent` tool's `model` accepts only the aliases `sonnet`, `opus`, `haiku`,
     `fable` (observed: anything else is a validation error); each alias runs the account's
     current model of that family.
@@ -178,7 +182,10 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
 ## Binding specifics
 
 - **H2.** `syncDispatchFlagKeys: [run_in_background]`: a governed dispatch is denied unless the
-  argument is present and `false` (host fact 9).
+  argument is present and `false` (host fact 9), and the denial names what arrived. A missing
+  argument passes only when the session sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` (in its
+  environment or a settings `env` entry, which the hook inherits): every subagent then runs in
+  the foreground.
 - **H3.** `Write` is an **upsert tool** (`upsertTools`): its action is `update` when the target
   exists and `create` otherwise, per target, at the pre-tool boundary. The sample precedes the
   artifact-lock claim of `check-step-authorization`, so another step instance may promote

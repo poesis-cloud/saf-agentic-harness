@@ -278,14 +278,41 @@ def test_h1_refuses_a_subagent_whose_dispatcher_is_ambiguous(rig: Rig) -> None:
     assert _denied(rig.fire(write))
 
 
-def test_h2_denies_a_dispatch_that_may_run_in_the_background(rig: Rig) -> None:
+def test_h2_denies_a_dispatch_that_may_run_in_the_background(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the boolean false is synchronous; the denial names what arrived. Claude Code
+    2.1.331 runs a dispatch without `run_in_background` in the background, and drops a value
+    it cannot read as a boolean (the string "false" an interactive session's model sent)."""
+    monkeypatch.delenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", raising=False)
     rig.open_turn()
-    for flag in (None, True, "false"):
+    for flag, received in ((True, "true"), ("false", '"false"'), (0, "0")):
         decision = rig.fire(dispatch(run_in_background=flag))
         assert _denied(decision)
-        assert "run_in_background" in _specific(decision)["permissionDecisionReason"]
+        reason = _specific(decision)["permissionDecisionReason"]
+        assert "the JSON boolean false, unquoted" in reason
+        assert f"it arrived as {received}" in reason
+    missing = dispatch("toolu_missing")
+    del missing["tool_input"]["run_in_background"]
+    reason = _specific(rig.fire(missing))["permissionDecisionReason"]
+    assert "is missing, so the host runs it in the background" in reason
+    assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1" in reason
     assert rig.fire(dispatch()) is None
     assert rig.runner.functions().count("check-step-preconditions") == 1
+
+
+@pytest.mark.parametrize("value", ["1", "true"])
+def test_h2_lets_a_dispatch_without_the_flag_through_when_background_is_off(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """With background tasks disabled for the session, Claude Code runs every subagent in
+    the foreground (observed, 2.1.331): a dispatch without the flag is synchronous."""
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", value)
+    rig.open_turn()
+    missing = dispatch("toolu_missing")
+    del missing["tool_input"]["run_in_background"]
+    assert rig.fire(missing) is None
+    assert _denied(rig.fire(dispatch("toolu_true", run_in_background=True)))
 
 
 def test_h2_relays_failing_preconditions(rig: Rig) -> None:

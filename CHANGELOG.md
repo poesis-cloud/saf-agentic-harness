@@ -34,6 +34,12 @@ GitHub pre-releases.
 - **H2 holds a dispatch to the resolved step:** a framework agent other than the step's actor,
   or a second dispatch of one resolution while the first runs, is denied before the extra
   agent runs. Only a new resolution or `no-next-step` moves the hold.
+- **H2 explains a background dispatch, and lets one through when background is off.** An
+  interactive session's model sent `run_in_background` as the string `"false"`; Claude Code
+  drops it and runs the agent in the background, so H2 denied every step dispatch. The denial
+  now says the argument is missing or names what arrived, and a dispatch without it passes
+  when the session sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`, which makes every subagent
+  run in the foreground.
 - **The I9 guard lets read-only commands through** (`ls`, `cat`, `git log`…), even when they
   name the workspace.
 - **`workflow-instance-busy` names the holder's last activity**, so a live session can be told

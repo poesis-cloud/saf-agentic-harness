@@ -174,8 +174,8 @@ def test_a_governed_step_commits_on_its_step_ref_and_promotes_without_a_checkout
 
 
 def test_a_dispatch_without_an_explicit_foreground_flag_is_denied(real: RealHarness) -> None:
-    """Claude Code ran a dispatch that omitted `run_in_background` in the background
-    (observed, 2.1.323): its return could never be evaluated, so it is denied."""
+    """Claude Code runs a dispatch that omits `run_in_background` in the background (observed,
+    2.1.323 and 2.1.331): its return could never be evaluated, so it is denied."""
     _open_turn_and_resolve(real)
     for background in (None, True):
         decision = _fire(real, "PreToolUse", _dispatch("toolu_bg", background))

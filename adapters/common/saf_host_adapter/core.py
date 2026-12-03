@@ -123,6 +123,10 @@ class HostProfile:
 
     `gate_dispatch_on_resolution`: H2 holds a dispatch to the step `resolve-step` answered
     the session: its agent must be that step's actor, and one dispatch of a resolution at a time.
+
+    `background_off_variable`: an environment variable that, set true for the session, turns
+    the host's background dispatch off; a dispatch without its sync flag (bindings
+    `syncDispatchFlagKeys`) then runs synchronously, and H2 lets it through.
     """
 
     adapter_id: str
@@ -133,6 +137,7 @@ class HostProfile:
     read_only_shell: bool = False
     govern_unrecorded_sessions: bool = False
     gate_dispatch_on_resolution: bool = False
+    background_off_variable: str | None = None
 
 
 _STARTED = "started"
@@ -796,10 +801,22 @@ class Adapter:
                     "dispatch steps synchronously so their return can be evaluated"
                 )
             for flag in self._binding.sync_dispatch_flag_keys:
-                if call.args.get(flag) is not False:
+                if flag in call.args and call.args[flag] is not False:
                     return (
                         f"'{call.name}' must be dispatched synchronously under the harness: "
-                        f"set '{flag}': false so the step's return can be evaluated"
+                        f"set '{flag}' to the JSON boolean false, unquoted (it arrived as "
+                        f"{json.dumps(call.args[flag])}), so the step's return can be evaluated"
+                    )
+                if flag not in call.args and not self._background_off():
+                    # The host runs a dispatch without the flag in the background. It also
+                    # drops a value it cannot read as a boolean, such as the string "false".
+                    switch = self._host.background_off_variable
+                    return (
+                        f"'{call.name}' must be dispatched synchronously under the harness: "
+                        f"'{flag}' is missing, so the host runs it in the background. Pass the "
+                        "JSON boolean false, unquoted (a value the host cannot read as a "
+                        "boolean, such as the string \"false\", is dropped)"
+                        + (f", or set {switch}=1 for the session" if switch else "")
                     )
         report = self._run_safely(
             "check-step-preconditions",
@@ -815,6 +832,13 @@ class Adapter:
                 return self._hold_to_resolution(hook, record, call)
             return None
         return describe_report(report)
+
+    def _background_off(self) -> bool:
+        """Whether the session turned the host's background dispatch off (its environment,
+        which the hook inherits)."""
+        name = self._host.background_off_variable
+        value = os.environ.get(name, "") if name else ""
+        return value.strip().lower() in ("1", "true", "yes", "on")
 
     def _gate_write(
         self, hook: HookInput, record: SessionRecord, call: ToolCall, creations: list[str]
