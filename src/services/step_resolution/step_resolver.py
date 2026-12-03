@@ -282,14 +282,18 @@ class StepResolver:
             return None
         if _has_ending_entry(holder_log):
             return None
+        last_activity = max(
+            entry.timestamp for entry in (*view.entries, *holder_log.entries)
+        )
         raise StateError(
             "workflow-instance-busy",
             f"Orchestrator session '{holder}' has not ended and holds the unfinished "
             f"step resolution of step '{pending.report.payload['step']['slug']}' in "
-            f"workflow instance '{view.workflow_instance_id}'. If that session is really "
-            f"gone (its host run was interrupted, so its end was never observed), end it "
-            f"from your own terminal — only then — and retry: "
-            f"{self._render_end_session_command(holder)}",
+            f"workflow instance '{view.workflow_instance_id}'. Its last harness activity "
+            f"in this instance was at {last_activity} (UTC). If that session is still "
+            f"running, let it finish. If it is really gone (its host run was interrupted, "
+            f"so its end was never observed), end it from your own terminal — only then — "
+            f"and retry: {self._render_end_session_command(holder)}",
             False,
         )
 

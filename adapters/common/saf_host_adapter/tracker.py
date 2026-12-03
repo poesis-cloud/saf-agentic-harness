@@ -74,12 +74,19 @@ class SessionRecord:
     # The host reported the agent's stop, but the session is kept open until its end is
     # certain (hosts where another hook can veto a stop and the agent keeps working).
     stopped: bool = False
+    # The step `resolve-step` last answered this session (H4): its actor, and an id the one
+    # dispatch it allows is claimed under (H2, hosts that gate a dispatch on it).
+    resolved_actor: str | None = None
+    resolution_id: str | None = None
 
     def with_context_injected(self) -> "SessionRecord":
         return replace(self, context_injected=True)
 
     def with_stopped(self) -> "SessionRecord":
         return replace(self, stopped=True)
+
+    def with_resolution(self, actor: str | None, resolution_id: str | None) -> "SessionRecord":
+        return replace(self, resolved_actor=actor, resolution_id=resolution_id)
 
     @property
     def registered(self) -> bool:
@@ -96,6 +103,7 @@ class SessionTracker:
         self._dispatchers_dir = state_dir / "dispatchers"
         self._workers_dir = state_dir / "workers"
         self._claimed_dir = state_dir / "claimed-dispatches"
+        self._resolution_claims_dir = state_dir / "resolution-dispatches"
         self._clock = clock
 
     def read(self, host_id: str) -> SessionRecord | None:
@@ -124,6 +132,24 @@ class SessionTracker:
     def delete(self, host_id: str) -> None:
         self._path(host_id).unlink(missing_ok=True)
         self.clear_ignored_returns(host_id)
+        shutil.rmtree(self._resolution_claims_dir / _safe_component(host_id), ignore_errors=True)
+
+    def claim_resolution_dispatch(self, host_id: str, resolution_id: str, call_id: str) -> bool:
+        """Claim the one dispatch a step resolution allows (H2). False when another call
+        claimed it: concurrent hook processes race on one exclusive file create."""
+        directory = self._resolution_claims_dir / _safe_component(host_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            descriptor = os.open(
+                directory / _safe_component(resolution_id),
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                0o644,
+            )
+        except FileExistsError:
+            return False
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(call_id)
+        return True
 
     def mark_ignored_return(self, dispatcher_host_id: str, agent_host_id: str) -> None:
         """Record a sub-agent whose return must not conclude its dispatcher's step.

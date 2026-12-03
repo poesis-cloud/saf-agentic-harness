@@ -34,8 +34,7 @@
             "$ref": "gsmarc://saf/contracts/slugs/v1#/$defs/instructionSlug",
             "description": "One instruction slug."
           },
-          "minItems": 1,
-          "description": "Ordered instruction slugs injected into the agent's session context."
+          "description": "Ordered instruction slugs injected into the agent's session context; empty when the workflow declares none (nothing to inject)."
         }
       }
     },

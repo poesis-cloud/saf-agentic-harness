@@ -548,8 +548,37 @@ def run(argv: Sequence[str], stdin: Any, out: Any, err: Any) -> int:
         "--framework-dir", framework_root, "--workspace-dir", str(workspace.toplevel),
         "--workspace-root", workspace.root,
     ]
+    if event == SESSION_END:
+        return close_detached(command, raw, adapter_environment())
     completed = subprocess.run(command, input=raw, capture_output=True, env=adapter_environment())
     return relay(event, completed.returncode, completed.stdout, completed.stderr, out, err)
+
+
+def close_detached(command: Sequence[str], raw: bytes, environment: Mapping[str, str]) -> int:
+    """Run the `SessionEnd` closure in a process of its own, and answer at once.
+
+    Claude Code gives `SessionEnd` hooks a short budget on exit and cancels the hook past it.
+    The closure (the adapter, then `end-session`) takes about 2 s: run inline, it was cut
+    short and left the session open, holding its workflow instance (issue #52). Detached
+    (its own session on POSIX, a detached process on Windows), it outlives the hook. It
+    writes its diagnostics to `<state>/claude-code/session-end.log`.
+    """
+    log = state_dir() / ADAPTER_ID / "session-end.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    options: dict[str, Any] = {"start_new_session": True}
+    if os.name == "nt":
+        options = {"creationflags": getattr(subprocess, "DETACHED_PROCESS", 0)
+                   | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+    with log.open("ab") as sink:
+        process = subprocess.Popen(list(command), stdin=subprocess.PIPE, stdout=sink,
+                                   stderr=sink, env=dict(environment), **options)
+    assert process.stdin is not None
+    try:
+        process.stdin.write(raw)
+        process.stdin.close()
+    except OSError:
+        pass  # the closure reads an empty payload and fails closed in its own log
+    return 0
 
 
 def is_decision(stdout: str) -> bool:

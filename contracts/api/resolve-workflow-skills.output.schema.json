@@ -34,8 +34,7 @@
             "$ref": "gsmarc://saf/contracts/slugs/v1#/$defs/skillSlug",
             "description": "One skill slug."
           },
-          "minItems": 1,
-          "description": "Ordered skill slugs injected into the agent's session context."
+          "description": "Ordered skill slugs injected into the agent's session context; empty when the workflow declares none (nothing to inject)."
         }
       }
     },

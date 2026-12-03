@@ -45,6 +45,11 @@ def _denied(decision) -> bool:
     return _specific(decision).get("permissionDecision") == "deny"
 
 
+def _deny_reason(decision) -> str:
+    assert _denied(decision), decision
+    return str(_specific(decision).get("permissionDecisionReason"))
+
+
 def test_every_captured_payload_meets_the_stdin_contract_and_reads_its_session(binding) -> None:
     for payload in captured_payloads():
         assert_matches_contract(STDIN_CONTRACT, payload)
@@ -226,9 +231,16 @@ def test_h1_writes_the_workers_record_before_resolving_its_context(
     assert record is not None and record.registered and not record.context_injected
 
 
+def _write_outside(worker: str) -> dict:
+    return in_worker("PreToolUse", worker=worker, tool_name="Write", tool_use_id=f"toolu_o_{worker}",
+                     tool_input={"file_path": "/home/user/scratch/x.md", "content": "x"})
+
+
 def test_a_subagent_ungoverned_by_h1_stays_ungoverned(rig: Rig) -> None:
     """Not every recordless subagent is unattributed: a non-framework agent (`not-applicable`)
-    and a subagent an ungoverned agent dispatched were attributed, and stay ungoverned."""
+    and a subagent an ungoverned agent dispatched were attributed, and stay ungoverned: no
+    harness function runs for them, and they write freely outside the workspace. Inside it
+    they are denied (issue #52): a SAF workspace is written only by a workflow step."""
     rig.open_turn()
     helper, nested = "a0000000000000001", "a0000000000000002"
     started = rig.runner.script["start-session"]
@@ -237,12 +249,14 @@ def test_a_subagent_ungoverned_by_h1_stays_ungoverned(rig: Rig) -> None:
     rig.fire(event("SubagentStart", agent_id=helper, agent_type="general-purpose"))
     rig.runner.script["start-session"] = started
     assert rig.tracker.read(helper) is None
-    assert rig.fire(_write(helper)) is None
+    assert rig.fire(_write_outside(helper)) is None
+    assert "not governed by the harness" in _deny_reason(rig.fire(_write(helper)))
     rig.fire(in_worker("PreToolUse", worker=helper, tool_name="Agent", tool_use_id="toolu_n",
                        tool_input={"subagent_type": f"{PLUGIN}:{STEP_ACTOR}", "prompt": "p",
                                    "run_in_background": False}))
     rig.fire(event("SubagentStart", agent_id=nested, agent_type=f"{PLUGIN}:{STEP_ACTOR}"))
-    assert rig.fire(_write(nested)) is None
+    assert rig.fire(_write_outside(nested)) is None
+    assert "not governed by the harness" in _deny_reason(rig.fire(_write(nested)))
     assert "check-step-authorization" not in rig.runner.functions()
 
 
@@ -742,3 +756,39 @@ def test_a_return_naming_its_worker_concludes_the_step_when_an_older_dispatch_ne
     assert functions.count("check-step-postconditions") == 1
     assert functions.index("end-session") < functions.index("check-step-postconditions")
     assert rig.tracker.read(WORKER) is None
+
+
+def test_a_session_with_no_agent_reads_but_never_writes_the_workspace(rig: Rig) -> None:
+    """Issue #52: a conversation with no selected agent holds no record; in a SAF workspace
+    it may read, and write elsewhere, but never write the workspace, by tool or by shell."""
+    def plain(tool: str, **tool_input: str) -> dict:
+        return event("PreToolUse", tool_name=tool, tool_use_id=f"toolu_{tool}", tool_input=tool_input)
+
+    denied = [
+        plain("Write", file_path=f"{WORKSPACE}/notes/x.md", content="x"),
+        plain("Edit", file_path=f"{WORKSPACE}/notes/x.md", old_string="a", new_string="b"),
+        plain("Bash", command=f"echo x > {WORKSPACE}/notes/x.md"),
+        plain("Bash", command=f"cp a.md {WORKSPACE}/notes/x.md"),
+    ]
+    for payload in denied:
+        assert "not governed by the harness" in _deny_reason(rig.fire(payload)), payload
+    passed = [
+        plain("Read", file_path=f"{WORKSPACE}/notes/x.md"),
+        plain("Bash", command=f"ls -la {WORKSPACE}/notes && git -C {WORKSPACE} log --oneline -3"),
+        plain("Write", file_path="/home/user/scratch/x.md", content="x"),
+    ]
+    for payload in passed:
+        assert rig.fire(payload) is None, payload
+    assert rig.runner.functions() == []
+
+
+def test_a_read_only_shell_command_naming_the_workspace_passes_the_guard(rig: Rig) -> None:
+    """Issue #52: the I9 guard lets a provably read-only command through, governed or not;
+    a writing one naming the workspace is still denied."""
+    rig.open_turn()
+    reads = main_thread("PreToolUse", tool_name="Bash", tool_use_id="toolu_ls",
+                        tool_input={"command": f"ls -la {WORKSPACE}/notes/ 2>/dev/null"})
+    writes = main_thread("PreToolUse", tool_name="Bash", tool_use_id="toolu_echo",
+                         tool_input={"command": f"echo x > {WORKSPACE}/notes/x.md"})
+    assert rig.fire(reads) is None
+    assert "references the governed workspace path" in _deny_reason(rig.fire(writes))

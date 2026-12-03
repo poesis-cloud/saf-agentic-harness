@@ -97,6 +97,18 @@ def _open_turn_and_resolve(real: RealHarness) -> dict[str, Any]:
     return report
 
 
+def _resolve_again(real: RealHarness) -> None:
+    """The orchestrator asks `resolve-step` again: the in-flight step comes back, as a new
+    resolution, which allows one more dispatch (issue #52)."""
+    orchestrator = f"{PLUGIN}:{ORCHESTRATOR}"
+    resolved = _fire(real, "PreToolUse", {"agent_type": orchestrator, "tool_name": "Bash",
+                                          "tool_use_id": "toolu_r2", "tool_input": {
+        "command": f"python {real.harness_root / 'harness.py'} resolve-step --workflow-slug {WORKFLOW}",
+        "description": "resolve"}})
+    assert _specific(resolved)["permissionDecisionReason"].startswith(
+        "SAFe agentic harness RESULT (resolve-step)")
+
+
 def _dispatch(tool_use_id: str, background: bool | None = False) -> dict[str, Any]:
     tool_input: dict[str, Any] = {"subagent_type": f"{PLUGIN}:{ACTOR}", "description": "d",
                                   "prompt": "p"}
@@ -193,12 +205,14 @@ def test_a_write_outside_a_step_and_a_shell_write_to_the_workspace_are_denied(
 def test_a_refused_duplicate_returning_first_never_concludes_the_bound_workers_step(
     real: RealHarness,
 ) -> None:
-    """The orchestrator dispatches the resolved step twice. Worker B's registration is
-    refused (`worker-session-bound`) and B returns FIRST: its return does not trigger
+    """The orchestrator dispatches the resolved step twice (resolving it again in between,
+    or H2 refuses the second dispatch). Worker B's registration is refused
+    (`worker-session-bound`) and B returns FIRST: its return does not trigger
     `check-step-postconditions`; the bound worker A's return concludes and promotes."""
     head = real.git("rev-parse", "HEAD")
     _open_turn_and_resolve(real)
     assert not _denied(_fire(real, "PreToolUse", _dispatch("toolu_a")))
+    _resolve_again(real)
     assert not _denied(_fire(real, "PreToolUse", _dispatch("toolu_b")))
     _fire(real, "SubagentStart", {"agent_id": WORKER_A, "agent_type": f"{PLUGIN}:{ACTOR}"})
     _fire(real, "SubagentStart", {"agent_id": WORKER_B, "agent_type": f"{PLUGIN}:{ACTOR}"})
@@ -221,6 +235,25 @@ def test_a_refused_duplicate_returning_first_never_concludes_the_bound_workers_s
     assert outcome["promotion"]["outcome"] == "promoted"
     assert real.git("rev-parse", "HEAD") == real.git("rev-parse", step_ref)
     assert real.git("rev-list", "--count", f"{head}..HEAD") == "1"
+
+
+def test_h2_holds_the_dispatch_to_the_resolved_step(real: RealHarness) -> None:
+    """Issue #52: while a step is in flight, H2 denies a framework agent that is not the
+    resolved step's actor, and a second dispatch of one resolution; a built-in helper is
+    not a step dispatch; resolving again allows one more dispatch."""
+    _open_turn_and_resolve(real)
+    wrong = _dispatch("toolu_w")
+    wrong["tool_input"]["subagent_type"] = f"{PLUGIN}:{ORCHESTRATOR}"
+    assert "not the actor of the resolved step" in _specific(
+        _fire(real, "PreToolUse", wrong))["permissionDecisionReason"]
+    assert not _denied(_fire(real, "PreToolUse", _dispatch("toolu_a")))
+    assert "already dispatched" in _specific(
+        _fire(real, "PreToolUse", _dispatch("toolu_b")))["permissionDecisionReason"]
+    helper = _dispatch("toolu_h")
+    helper["tool_input"]["subagent_type"] = "Explore"
+    assert not _denied(_fire(real, "PreToolUse", helper))
+    _resolve_again(real)
+    assert not _denied(_fire(real, "PreToolUse", _dispatch("toolu_c")))
 
 
 def test_an_unobserved_dispatch_leaves_its_subagent_unattributed(real: RealHarness) -> None:
@@ -247,6 +280,7 @@ def test_an_ambiguous_subagents_return_never_concludes_the_bound_workers_step(
     _fire(real, "SubagentStart", {"agent_id": WORKER_A, "agent_type": f"{PLUGIN}:{ACTOR}"})
     nested = {**_dispatch("toolu_n"), "agent_id": WORKER_A, "agent_type": f"{PLUGIN}:{ACTOR}"}
     assert not _denied(_fire(real, "PreToolUse", nested))
+    _resolve_again(real)
     assert not _denied(_fire(real, "PreToolUse", _dispatch("toolu_b")))
     _fire(real, "SubagentStart", {"agent_id": WORKER_B, "agent_type": f"{PLUGIN}:{ACTOR}"})
     assert _denied(_fire(real, "PreToolUse", _write(real, WORKER_B)))

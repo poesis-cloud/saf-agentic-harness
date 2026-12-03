@@ -23,6 +23,23 @@ GitHub pre-releases.
 - **`resolve-step-model` answers name the host model** the binding dispatches the resolved
   profile under when it differs from the slug (Claude Code accepts only model aliases).
 
+### Claude Code: findings of the first end-to-end run (#52)
+
+- **A session is closed at `SessionEnd`.** Claude Code cancels a `SessionEnd` hook past a short
+  budget, which left the orchestrator's session open and its workflow instance busy for the
+  next session. The launcher now runs the closure in a detached process.
+- **A session with no agent cannot write a SAF workspace.** It may read it and write elsewhere;
+  writes to the workspace, by tool or by shell, are denied with the remedy.
+- **H2 holds a dispatch to the resolved step:** a framework agent other than the step's actor,
+  or a second dispatch of one resolution, is denied before the extra agent runs.
+- **The I9 guard lets read-only commands through** (`ls`, `cat`, `git log`…), even when they
+  name the workspace.
+- **`workflow-instance-busy` names the holder's last activity**, so a live session can be told
+  from a stale one (both hosts).
+- **`resolve-workflow-instructions` and `resolve-workflow-skills` answer an empty list** for a
+  workflow without workflow-level context (#40, both hosts), so the H0 context is delivered
+  once instead of being resolved again at every tool result.
+
 ### Shared adapter base
 
 - **`adapters/common/saf_host_adapter`.** The host-agnostic gating logic moved out of the

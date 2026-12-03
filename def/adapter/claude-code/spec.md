@@ -79,10 +79,10 @@ as written, with this runtime's event and field names.
 | `SessionStart` | — (announce) | none | `additionalContext`: framework root, workspace, the harness command lines. Stateless. |
 | `UserPromptSubmit` (main thread, `agent_type` set) | **H0** session-started + context | `start-session` (turn), `resolve-workflow-instructions`, `resolve-workflow-skills` | `additionalContext` = hint + workflow context |
 | `SubagentStart` | **H1** step-started | `start-session` (step, parent = the correlated dispatcher), `resolve-step-instructions`, `resolve-step-skills` | `additionalContext` = hint + step context |
-| `PreToolUse` · `Agent` | **H2** step-starting | `check-step-preconditions` | deny on fail; deny unless `run_in_background: false` |
+| `PreToolUse` · `Agent` | **H2** step-starting | `check-step-preconditions` | deny on fail; deny unless `run_in_background: false`; deny a framework agent that is not the resolved step's actor, and a second dispatch of one resolution |
 | `PreToolUse` · `Write`/`Edit`/`MultiEdit`/`NotebookEdit` | **H3** write-starting | `check-step-authorization` per target | deny unless the target is allowed |
 | `PreToolUse` · `Bash` naming `harness.py` | **H4** agent harness request (hook-executed) | `resolve-step` / `resolve-step-model` | deny whose reason is `SAFe agentic harness RESULT (<fn>): …` + the report |
-| `PreToolUse` · other `Bash` | I9 shell guard | none | deny when the command names the workspace or `logs/` |
+| `PreToolUse` · other `Bash` | I9 shell guard | none | deny when the command names the workspace or `logs/`, unless it provably only reads |
 | `PostToolUse` · write tool | **H5** write-ended | `check-step-artifact` | `decision: block` + reason + retry directive on revert or error |
 | `PostToolUse` / `PostToolUseFailure` · `Agent` | **H6** step-ended | `check-step-postconditions` (dispatcher's session) | `additionalContext` on fail |
 | `PostToolUse` · any (first one only, if H0 context never landed) | H0 fallback | `resolve-*-instructions/skills` | `additionalContext` with load directives |
@@ -137,7 +137,7 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
   one was never started). A `SubagentStart` claims the oldest pending dispatch of its
   `agent_type`:
   - none, in a conversation without a turn record → the conversation is ungoverned, and so is
-    the subagent;
+    the subagent (see *Ungoverned sessions in a SAF workspace*);
   - none, in a governed conversation → the subagent cannot be attributed: its dispatch expired
     (for example a call held more than 5 minutes for the user's approval), or was never seen.
     It is **unattributed**: gated as unregistered (fail closed: its writes and dispatches are
@@ -164,8 +164,14 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
   decided by that identity (H6), not taken for a dispatch that never started.
 - **Records** live in the adapter's state folder: `SAF_HARNESS_STATE_DIR`, else
   `$CLAUDE_PLUGIN_DATA/state` in plugin mode, else
-  `$XDG_STATE_HOME/saf-agentic-harness/claude-code` (`%LOCALAPPDATA%` on Windows). Stamping,
-  unregistered and ungoverned sessions behave as on Copilot.
+  `$XDG_STATE_HOME/saf-agentic-harness/claude-code` (`%LOCALAPPDATA%` on Windows). Stamping and
+  unregistered sessions behave as on Copilot.
+- **Ungoverned sessions in a SAF workspace (deliberate difference from Copilot).** A session the
+  harness holds no record for (no agent selected, a non-framework agent, a subagent an
+  ungoverned agent dispatched or H1 found not applicable) runs no harness function, and may
+  read the workspace and write elsewhere. It may not write the workspace: a write tool
+  targeting it, or a shell command naming it that does not provably only read, is denied with
+  the remedy (select an orchestrator agent). Workspace writes stay the steps' alone.
 
 ## Binding specifics
 
@@ -178,6 +184,18 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
   is sampled again, and a changed action is authorized too (both must allow). The
   missing-folder adaptation of the shared core is harmless here (`Write` creates folders
   itself).
+- **H2 holds the dispatch to the resolved step.** The adapter keeps the step `resolve-step`
+  last answered the session (H4): its actor, and a resolution id. While a step is in flight,
+  a framework agent (`<plugin>:<agent>`) dispatched must be that actor, and one dispatch per
+  resolution is let through (an exclusive claim, so two concurrent firings cannot both pass);
+  a new `resolve-step` allows one more. A built-in helper (no plugin namespace) is not a step
+  dispatch and is not held. H1 still refuses any extra worker (fail closed); H2 spares the
+  run that worker.
+- **I9 read-only commands.** The shell guard lets through a command that provably only reads,
+  even when it names a governed path: it parses, holds no substitution, here-document,
+  background job, or redirection other than to `/dev/null`, and each simple command of it is a
+  reading program (`ls`, `cat`, `grep`, `find` without `-exec`/`-delete`, `git status`/`log`/
+  `show`/`diff`, `git config <key>`…) without a writing option. Anything else is still denied.
 - **H4.** The request line is parsed with POSIX quoting on every OS (`Bash`). Model-authored
   attribution is denied, as on Copilot. A `resolve-step-model` result also names the host model
   `models.yaml` binds the resolved profile to when it differs from the slug: "dispatch the
@@ -260,13 +278,18 @@ renders it (`make plugin-claude`):
   The intent records (`intents/<session_id>`) are shared with Copilot's (session ids are unique).
   Hosts do not order two plugins' `SessionStart` hooks: a framework not registered yet is
   silent at `SessionStart` and denies at a governed `PreToolUse` ("start a new session").
+- **`SessionEnd` closes detached.** Claude Code gives `SessionEnd` hooks a short budget on
+  exit and cancels the hook past it, while the closure takes about 2 s. The launcher starts
+  the adapter for `SessionEnd` in a process of its own (its own session on POSIX, a detached
+  process on Windows) and answers at once; the closure outlives the hook and writes its
+  diagnostics to `<state>/claude-code/session-end.log`.
 
 ## Limited or unsupported boundaries, and their fallbacks
 
 | Boundary / guarantee | Limitation in this runtime | Fallback |
 | --- | --- | --- |
 | Hook timeout and crashes | A timed-out or crashing hook fails open (host fact 7). | Generous timeouts on gating events; every harness call is stopped at a deadline inside the timeout (25 %, at least 5 s) and becomes a denial; every failure path of the entry, launcher and shim exits 2 at `PreToolUse`. |
-| Shell writes (I9) | `Bash` is an unmediated write channel. | As on Copilot: the textual guard, and the core's commit-set check and C6 backstop. |
+| Shell writes (I9) | `Bash` is an unmediated write channel. | As on Copilot: the textual guard (which lets provably read-only commands through), and the core's commit-set check and C6 backstop. |
 | H4 result channel | The answer reaches the model as a hook denial. | As on Copilot: the `RESULT` prefix and the injected hint. |
 | Dispatcher correlation | The dispatcher of a started subagent is inferred, not observed. | Exact for every non-concurrent dispatch; concurrent dispatches of the same agent by several dispatchers refuse the subagent (fail closed). |
 | Background dispatch | A dispatch may run in the background unless told otherwise. | `run_in_background: false` required; the framework's binding prose says so. |
