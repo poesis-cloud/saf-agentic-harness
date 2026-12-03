@@ -122,7 +122,7 @@ class HostProfile:
     workspace either, by tool or by shell: workspace writes are the steps' alone.
 
     `gate_dispatch_on_resolution`: H2 holds a dispatch to the step `resolve-step` answered
-    the session: its agent must be that step's actor, and one dispatch per resolution.
+    the session: its agent must be that step's actor, and one dispatch of a resolution at a time.
     """
 
     adapter_id: str
@@ -1017,8 +1017,8 @@ class Adapter:
         self, hook: HookInput, record: SessionRecord, call: ToolCall
     ) -> str | None:
         """H2 — a framework agent dispatched while a step is in flight must be the actor of
-        the step `resolve-step` answered, once per resolution (issue #52). A built-in helper
-        (no plugin namespace) is not a step dispatch and is not held."""
+        the step `resolve-step` answered, one dispatch of a resolution at a time (issue #52).
+        A built-in helper (no plugin namespace) is not a step dispatch and is not held."""
         agent = (
             self._binding.probe(call.args, self._binding.dispatch_agent_keys)
             if isinstance(call.args, Mapping)
@@ -1036,7 +1036,7 @@ class Adapter:
         ):
             return (
                 f"the resolved step of '{record.resolved_actor}' is already dispatched: one "
-                "dispatch per resolution; wait for its return, then ask resolve-step again"
+                "dispatch of a resolution at a time; wait for its return"
             )
         return None
 
@@ -1147,15 +1147,17 @@ class Adapter:
         record = self._tracker.read(host_id) if host_id else None
         if record is None or not record.registered:
             return None
+        if is_dispatch and record.resolution_id and host_id:
+            # H2 lets one dispatch of a resolution run at a time: once it returned, a step it
+            # left in flight (never started, interrupted, not attributable) may be dispatched
+            # again, since `resolve-step` answers `step-in-flight` and no new resolution.
+            self._tracker.release_resolution_dispatch(
+                host_id, record.resolution_id, call.call_id or ""
+            )
         decision: dict[str, Any] = {}
         if is_dispatch and never_started:
             # A dispatch that failed before its subagent started delivered no step: it must
-            # not evaluate the step another (still running) worker is bound to, and it gives
-            # back the one dispatch its resolution allows (H2), or the step could never run.
-            if record.resolution_id and host_id:
-                self._tracker.release_resolution_dispatch(
-                    host_id, record.resolution_id, call.call_id or ""
-                )
+            # not evaluate the step another (still running) worker is bound to.
             self._diagnostic(
                 f"[{self._adapter_id}] {hook.event}: dispatch '{call.call_id}' returned before "
                 "any subagent started: the step is not evaluated"

@@ -32,9 +32,8 @@ GitHub pre-releases.
   writes to the workspace, by tool or by shell (a command run in it that does not provably
   only read included), are denied with the remedy.
 - **H2 holds a dispatch to the resolved step:** a framework agent other than the step's actor,
-  or a second dispatch of one resolution, is denied before the extra agent runs. Only a new
-  resolution or `no-next-step` moves the hold; a dispatch that never started gives its claim
-  back.
+  or a second dispatch of one resolution while the first runs, is denied before the extra
+  agent runs. Only a new resolution or `no-next-step` moves the hold.
 - **The I9 guard lets read-only commands through** (`ls`, `cat`, `git log`…), even when they
   name the workspace.
 - **`workflow-instance-busy` names the holder's last activity**, so a live session can be told

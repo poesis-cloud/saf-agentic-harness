@@ -188,11 +188,11 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
   itself).
 - **H2 holds the dispatch to the resolved step.** The adapter keeps the step `resolve-step`
   last answered the session (H4): its actor, and a resolution id. While a step is in flight,
-  a framework agent (`<plugin>:<agent>`) dispatched must be that actor, and one dispatch per
-  resolution is let through (an exclusive claim, so two concurrent firings cannot both pass).
-  A new step resolution allows one more; `no-next-step` lifts the hold, and an error answer
-  (`step-in-flight` included) leaves it. A dispatch that returns before any subagent started
-  gives its claim back, since the step it was for is still in flight. A built-in helper (no
+  a framework agent (`<plugin>:<agent>`) dispatched must be that actor, and one dispatch of a
+  resolution runs at a time (an exclusive claim, so two concurrent firings cannot both pass;
+  the dispatch's return, whatever its outcome, gives the claim back, since a step it left in
+  flight gets no new resolution). A new step resolution moves the hold; `no-next-step` lifts
+  it, and an error answer (`step-in-flight` included) leaves it. A built-in helper (no
   plugin namespace) is not a step dispatch and is not held. H1 still refuses any extra worker
   (fail closed); H2 spares the run that worker.
 - **I9 read-only commands.** The shell guard lets through a command that provably only reads,

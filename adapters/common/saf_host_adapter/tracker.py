@@ -177,8 +177,8 @@ class SessionTracker:
         shutil.rmtree(self._resolution_claims_dir / _safe_component(host_id), ignore_errors=True)
 
     def claim_resolution_dispatch(self, host_id: str, resolution_id: str, call_id: str) -> bool:
-        """Claim the one dispatch a step resolution allows (H2). False when another call
-        claimed it: concurrent hook processes race on one exclusive file create."""
+        """Claim the one running dispatch a step resolution allows (H2). False when another
+        call holds it: concurrent hook processes race on one exclusive file create."""
         directory = self._resolution_claims_dir / _safe_component(host_id)
         directory.mkdir(parents=True, exist_ok=True)
         try:
@@ -194,9 +194,9 @@ class SessionTracker:
         return True
 
     def release_resolution_dispatch(self, host_id: str, resolution_id: str, call_id: str) -> None:
-        """Give the dispatch a step resolution allows back, when the call that claimed it
-        returned before any subagent started: it delivered nothing, and the step is still in
-        flight, so `resolve-step` cannot answer a new resolution."""
+        """Give the dispatch claim of a resolution back when the call that holds it returned,
+        whatever its outcome: a step it left in flight gets no new resolution
+        (`resolve-step` answers `step-in-flight`), so it must be dispatchable again."""
         claim = self._resolution_claims_dir / _safe_component(host_id) / _safe_component(
             resolution_id
         )

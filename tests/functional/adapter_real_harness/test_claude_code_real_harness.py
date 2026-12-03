@@ -237,8 +237,9 @@ def test_a_refused_duplicate_returning_first_never_concludes_the_bound_workers_s
 def test_h2_holds_the_dispatch_to_the_resolved_step(real: RealHarness) -> None:
     """Issue #52: while a step is in flight, H2 denies a framework agent that is not the
     resolved step's actor, and a second dispatch of one resolution; a built-in helper is
-    not a step dispatch. A dispatch that returns before any subagent started gives its claim
-    back (second Copilot review of #53): the step is still in flight, and must still run."""
+    not a step dispatch. A dispatch's return gives its claim back (second Copilot review of
+    #53): a step it left in flight (no subagent started, or none attributable) gets no new
+    resolution, and must still run."""
     _open_turn_and_resolve(real)
     wrong = _dispatch("toolu_w")
     wrong["tool_input"]["subagent_type"] = f"{PLUGIN}:{ORCHESTRATOR}"
@@ -254,6 +255,8 @@ def test_h2_holds_the_dispatch_to_the_resolved_step(real: RealHarness) -> None:
     assert not _denied(_fire(real, "PreToolUse", _dispatch("toolu_c")))
     assert "already dispatched" in _specific(
         _fire(real, "PreToolUse", _dispatch("toolu_d")))["permissionDecisionReason"]
+    _fire(real, "PostToolUse", _returned("toolu_c", "a-subagent-never-registered"))
+    assert not _denied(_fire(real, "PreToolUse", _dispatch("toolu_e")))
 
 
 def test_an_error_answer_keeps_the_hold_of_the_step_in_flight(real: RealHarness) -> None:
