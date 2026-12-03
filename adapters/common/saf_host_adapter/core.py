@@ -158,6 +158,7 @@ _ATTRIBUTION_FLAGS = ("--session-id", "--parent-session-id")
 _TURN_MARKER = "-t"
 _NAMESPACE = ":"
 _STEP_RESOLUTION = "step-resolution"
+_NO_NEXT_STEP = "no-next-step"
 _HARNESS_MENTION = re.compile(r"harness\.py", re.IGNORECASE)
 # ONE plain invocation: `[&] <python|python3|py|abs interpreter> [-3[.x]] <harness.py> <fn>
 # [--flag [value]]...` — no chaining, piping, redirection, substitution or subexpression.
@@ -722,8 +723,9 @@ class Adapter:
 
     def _gate_unrecorded_write(self, hook: HookInput, call: ToolCall) -> str | None:
         """A session the harness holds no record for may read a SAF workspace, never write
-        it: by a write tool targeting it, or by a shell command naming it that is not
-        provably read-only (I9). The remedy is to work through an orchestrator."""
+        it: by a write tool targeting it, or by a shell command that is not provably
+        read-only (I9) and either runs in the workspace or names it. The remedy is to work
+        through an orchestrator."""
         remedy = (
             "this session is not governed by the harness, and a SAF workspace is written only "
             "by a workflow step: select one of the framework's orchestrator agents "
@@ -740,10 +742,12 @@ class Adapter:
             command = self._binding.probe(call.args, self._binding.mediated_command_keys)
             if not isinstance(command, str):
                 return None
+            reads = self._host.read_only_shell and is_read_only(command)
+            if hook.cwd and self._writes_workspace(hook.cwd, None) and not reads:
+                # Run inside the workspace, any bare name (`> new.md`, `touch x`) writes it.
+                return f"shell command run in the workspace denied: {remedy}"
             offending = self._find_guarded_path(command, hook.cwd)
-            if offending is not None and not (
-                self._host.read_only_shell and is_read_only(command)
-            ):
+            if offending is not None and not reads:
                 return f"shell command naming '{offending}' denied: {remedy}"
         return None
 
@@ -996,13 +1000,17 @@ class Adapter:
 
     def _remember_resolution(self, host_id: str, report: Mapping[str, Any]) -> None:
         """Keep the step `resolve-step` answered (its actor), for H2 to hold the dispatch to
-        it; any other answer forgets the previous one."""
-        step = report.get("step") if read_status(report) == _STEP_RESOLUTION else None
+        it. `no-next-step` forgets it; an error answer (`step-in-flight`, an unknown
+        workflow…) resolves nothing and leaves it as it is."""
+        status = read_status(report)
+        step = report.get("step") if status == _STEP_RESOLUTION else None
         actor = step.get("actor") if isinstance(step, Mapping) else None
         if isinstance(actor, str) and actor:
             resolution: tuple[str | None, str | None] = (actor, f"r{time.time_ns()}")
-        else:
+        elif status == _NO_NEXT_STEP:
             resolution = (None, None)
+        else:
+            return  # an error answer resolves nothing: the step in flight keeps its hold
         self._tracker.update(host_id, lambda current: current.with_resolution(*resolution))
 
     def _hold_to_resolution(
@@ -1142,7 +1150,12 @@ class Adapter:
         decision: dict[str, Any] = {}
         if is_dispatch and never_started:
             # A dispatch that failed before its subagent started delivered no step: it must
-            # not evaluate the step another (still running) worker is bound to.
+            # not evaluate the step another (still running) worker is bound to, and it gives
+            # back the one dispatch its resolution allows (H2), or the step could never run.
+            if record.resolution_id and host_id:
+                self._tracker.release_resolution_dispatch(
+                    host_id, record.resolution_id, call.call_id or ""
+                )
             self._diagnostic(
                 f"[{self._adapter_id}] {hook.event}: dispatch '{call.call_id}' returned before "
                 "any subagent started: the step is not evaluated"

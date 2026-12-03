@@ -29,9 +29,12 @@ GitHub pre-releases.
   budget, which left the orchestrator's session open and its workflow instance busy for the
   next session. The launcher now runs the closure in a detached process.
 - **A session with no agent cannot write a SAF workspace.** It may read it and write elsewhere;
-  writes to the workspace, by tool or by shell, are denied with the remedy.
+  writes to the workspace, by tool or by shell (a command run in it that does not provably
+  only read included), are denied with the remedy.
 - **H2 holds a dispatch to the resolved step:** a framework agent other than the step's actor,
-  or a second dispatch of one resolution, is denied before the extra agent runs.
+  or a second dispatch of one resolution, is denied before the extra agent runs. Only a new
+  resolution or `no-next-step` moves the hold; a dispatch that never started gives its claim
+  back.
 - **The I9 guard lets read-only commands through** (`ls`, `cat`, `git log`…), even when they
   name the workspace.
 - **`workflow-instance-busy` names the holder's last activity**, so a live session can be told

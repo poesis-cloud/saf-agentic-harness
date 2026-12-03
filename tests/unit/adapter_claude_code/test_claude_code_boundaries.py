@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from claude_rig import (
+    CWD,
     HARNESS,
     PROMPT,
     WORKSPACE,
@@ -791,6 +792,23 @@ def test_a_session_with_no_agent_reads_but_never_writes_the_workspace(
     for payload in passed:
         assert rig.fire(payload) is None, payload
     assert rig.runner.functions() == []
+
+
+def test_a_session_with_no_agent_only_reads_from_within_the_workspace(
+    rig: Rig, trusted_programs: None
+) -> None:
+    """Second Copilot review of #53: run from the workspace, a bare relative name writes it
+    (`> brand-new.md`, `touch x`) without naming it; only a provably read-only command
+    passes there. The same command run elsewhere writes elsewhere."""
+    def bash(command: str, cwd: str) -> dict:
+        return {**event("PreToolUse", tool_name="Bash", tool_use_id="toolu_b",
+                        tool_input={"command": command}), "cwd": cwd}
+
+    for command in ("echo changed > brand-new.md", "touch brand-new.md", "make"):
+        assert "run in the workspace denied" in _deny_reason(rig.fire(bash(command, WORKSPACE)))
+        assert rig.fire(bash(command, CWD)) is None, command
+    assert rig.fire(bash("ls -la && git log --oneline -3", WORKSPACE)) is None
+    assert "run in the workspace denied" in _deny_reason(rig.fire(bash("rm a.md", f"{WORKSPACE}/notes")))
 
 
 @pytest.mark.skipif(__import__("os").name == "nt", reason="symbolic links need privileges")

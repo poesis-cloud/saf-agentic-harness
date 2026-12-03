@@ -193,6 +193,19 @@ class SessionTracker:
             handle.write(call_id)
         return True
 
+    def release_resolution_dispatch(self, host_id: str, resolution_id: str, call_id: str) -> None:
+        """Give the dispatch a step resolution allows back, when the call that claimed it
+        returned before any subagent started: it delivered nothing, and the step is still in
+        flight, so `resolve-step` cannot answer a new resolution."""
+        claim = self._resolution_claims_dir / _safe_component(host_id) / _safe_component(
+            resolution_id
+        )
+        try:
+            if claim.read_text(encoding="utf-8") == call_id:
+                claim.unlink()
+        except FileNotFoundError:
+            pass
+
     def mark_ignored_return(self, dispatcher_host_id: str, agent_host_id: str) -> None:
         """Record a sub-agent whose return must not conclude its dispatcher's step.
 

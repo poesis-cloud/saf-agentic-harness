@@ -37,6 +37,10 @@ def trusted_programs(monkeypatch: pytest.MonkeyPatch) -> None:
         "sort -rn -k2 portfolio/a.md | uniq -c",
         f"git -C {WS} log --oneline -3 && git -C {WS} status --short 2>&1",
         "wc -l portfolio/*.md >/dev/null",
+        "grep -n 'owner$' portfolio/a.md",
+        "[ -f portfolio/a.md ] && cat portfolio/a.md",
+        "git log --format='%h {%s}' -3",
+        "sort --reverse portfolio/a.md",
     ],
 )
 def test_a_command_that_only_reads_is_read_only(command: str) -> None:
@@ -89,6 +93,19 @@ def test_a_command_that_only_reads_is_read_only(command: str) -> None:
         "git log -p --textconv -- portfolio/a.md",
         "git --git-dir=elsewhere log",
         "git -C portfolio checkout -- a.md",
+        # Second Copilot review of #53: an expansion builds a word the check never sees...
+        "find portfolio -{delete,print}",
+        "find portfolio ${X:-'-delete'}",
+        "find portfolio $'\\x2ddelete'",
+        'cat "$HOME/portfolio/a.md"',
+        "find *",
+        "cat ''* portfolio/a.md",
+        # ... and getopt_long or Git take an abbreviated long option.
+        "sort --out=portfolio/b.md portfolio/a.md",
+        "sort --comp=./writer portfolio/a.md",
+        "file --comp -m portfolio/magic",
+        "git diff --ext -- portfolio/a.md",
+        "git log -p --out=portfolio/x.patch",
     ],
 )
 def test_a_command_that_might_write_is_not_read_only(command: str) -> None:

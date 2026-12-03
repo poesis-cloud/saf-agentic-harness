@@ -10,12 +10,17 @@ refusal there only costs them turns.
 - it parses as POSIX words, `#` included as an ordinary character (a comment could hide a
   following line), and holds no command or process substitution, no here-document, no
   background job, and no redirection other than to `/dev/null` or between descriptors;
+- the shell expands none of it into words this check does not see: no parameter
+  (`${X:-…}`, `$'\x2d…'`) outside single quotes, no unquoted brace (`-{delete,print}`), and
+  no glob that starts a word (a file named `-delete` would become an option);
 - every simple command of it, through `;`, `&&`, `||`, `|` and newlines, names a known
   reading program by its bare name, with no leading variable assignment (`PATH=…`), and
   that program resolves to an executable the current user cannot modify (so a planted
   `cat` earlier on the `PATH` does not pass), or is a shell builtin;
 - the program is used without an option or operand that writes or runs something:
-  `sort -o`, `uniq IN OUT`, `find -exec`, `tree -o`, `git -c`, `git diff --ext-diff`…
+  `sort -o`, `uniq IN OUT`, `find -exec`, `tree -o`, `git -c`, `git diff --ext-diff`…,
+  long options abbreviated included (`sort --out=`: getopt_long and Git take any
+  unambiguous prefix).
 
 Anything else is not read-only, and the guard keeps denying it. What this cannot see is a
 helper the configuration of a reading program runs (a Git `core.fsmonitor` or textconv
@@ -55,7 +60,7 @@ _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 def is_read_only(command: str, which: Callable[[str], str | None] = shutil.which) -> bool:
     """Whether every part of `command` only reads (see the module docstring)."""
-    if any(marker in command for marker in ("$(", "`", "<(", ">(", "<<")):
+    if any(marker in command for marker in ("$(", "`", "<(", ">(", "<<")) or _expands(command):
         return False
     stripped = _HARMLESS_REDIRECTIONS.sub(" ", command)
     lexer = shlex.shlex(stripped.replace("\n", " ; "), posix=True, punctuation_chars=True)
@@ -76,6 +81,47 @@ def is_read_only(command: str, which: Callable[[str], str | None] = shutil.which
         else:
             simple.append(token)
     return True
+
+
+def _expands(command: str) -> bool:
+    """Whether the shell would expand part of `command` into text this check cannot see:
+    a parameter, outside single quotes; a brace, unquoted; a glob opening a word, unquoted
+    (a lone `[`, the test builtin, is no glob)."""
+    quote, escaped, word_start = "", False, True
+    for index, char in enumerate(command):
+        if escaped:
+            escaped, word_start = False, False
+        elif quote == "'" or (quote == '"' and char not in '\\$'):
+            # A closing quote leaves the word as it was: `""*` still opens with a glob.
+            quote, word_start = ("", word_start) if char == quote else (quote, False)
+        elif char == "\\":
+            escaped = True
+        elif char in "${":  # within double quotes, only `$` gets this far
+            return True
+        elif char in "'\"":
+            quote = char
+        elif word_start and (
+            char in "*?" or (char == "[" and command[index + 1 : index + 2].strip())
+        ):
+            return True
+        else:
+            word_start = char.isspace() or char in ";&|()<>"
+    return False
+
+
+def _names_option(word: str, options: tuple[str, ...]) -> bool:
+    """Whether `word` gives one of the long `options` (with or without `=value`), or an
+    abbreviation of it: getopt_long and Git accept any unambiguous prefix (`--out=x`)."""
+    if not word.startswith("--") or word == "--":
+        return False
+    name = word.partition("=")[0]
+    return any(option.startswith(name) or name.startswith(option) for option in options)
+
+
+def _short_cluster(word: str, letters: str) -> bool:
+    """Whether `word` is a cluster of short options holding one of `letters` (`-uo`)."""
+    return word.startswith("-") and not word.startswith("--") and any(
+        letter in word for letter in letters)
 
 
 def _reads(words: list[str], which: Callable[[str], str | None]) -> bool:
@@ -108,8 +154,8 @@ def _reads_with(program: str, arguments: list[str]) -> bool:
                                 "-fprint0", "-fprintf", "-fls") for word in arguments)
     if program == "sort":
         return not any(
-            word.startswith(("--output", "--temporary-directory", "--compress-program", "-T"))
-            or (word.startswith("-") and not word.startswith("--") and "o" in word)
+            _names_option(word, ("--output", "--temporary-directory", "--compress-program"))
+            or _short_cluster(word, "oT")
             for word in arguments
         )
     if program == "uniq":
@@ -126,7 +172,10 @@ def _reads_with(program: str, arguments: list[str]) -> bool:
     if program == "tree":
         return not any(word == "-o" or word.startswith("-o") for word in arguments)
     if program == "file":
-        return not any(word in ("-C", "--compile") for word in arguments)
+        return not any(
+            _names_option(word, ("--compile",)) or _short_cluster(word, "C")
+            for word in arguments
+        )
     if program == "rg":
         return not any(word.startswith("--pre") for word in arguments)
     return True
@@ -143,7 +192,7 @@ def _git_reads(arguments: list[str]) -> bool:
     if not rest:
         return False
     subcommand, options = rest[0], rest[1:]
-    if any(word.startswith(_GIT_EXECUTING) for word in options):
+    if any(_names_option(word, _GIT_EXECUTING) for word in options):
         return False
     if subcommand in _GIT_READERS:
         return True

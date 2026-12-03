@@ -171,8 +171,9 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
   ungoverned agent dispatched or H1 found not applicable) runs no harness function, and may
   read the workspace and write elsewhere. It may not write the workspace: a write tool
   targeting it (by its path, or through a symbolic link resolved on disk), or a shell command
-  naming it that does not provably only read, is denied with the remedy (select an
-  orchestrator agent). Workspace writes stay the steps' alone.
+  that does not provably only read and either runs in the workspace (where a bare name such as
+  `> new.md` lands in it) or names it, is denied with the remedy (select an orchestrator
+  agent). Workspace writes stay the steps' alone.
 
 ## Binding specifics
 
@@ -188,18 +189,23 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
 - **H2 holds the dispatch to the resolved step.** The adapter keeps the step `resolve-step`
   last answered the session (H4): its actor, and a resolution id. While a step is in flight,
   a framework agent (`<plugin>:<agent>`) dispatched must be that actor, and one dispatch per
-  resolution is let through (an exclusive claim, so two concurrent firings cannot both pass);
-  a new `resolve-step` allows one more. A built-in helper (no plugin namespace) is not a step
-  dispatch and is not held. H1 still refuses any extra worker (fail closed); H2 spares the
-  run that worker.
+  resolution is let through (an exclusive claim, so two concurrent firings cannot both pass).
+  A new step resolution allows one more; `no-next-step` lifts the hold, and an error answer
+  (`step-in-flight` included) leaves it. A dispatch that returns before any subagent started
+  gives its claim back, since the step it was for is still in flight. A built-in helper (no
+  plugin namespace) is not a step dispatch and is not held. H1 still refuses any extra worker
+  (fail closed); H2 spares the run that worker.
 - **I9 read-only commands.** The shell guard lets through a command that provably only reads,
   even when it names a governed path: it parses (`#` taken literally, so a comment cannot hide
   a line), holds no substitution, here-document, background job, or redirection other than to
-  `/dev/null`, and each simple command of it is a reading program named by its bare name, with
+  `/dev/null`, no expansion that would build a word unseen (a parameter outside single quotes,
+  an unquoted brace, a glob opening a word), and each simple command of it is a reading
+  program named by its bare name, with
   no leading assignment, that resolves to an executable the user cannot modify (`ls`, `cat`,
   `grep`, `find` without `-exec`/`-delete`, `git status`/`log`/`show`/`diff` without `-c`,
   `--ext-diff` or `--textconv`, `git config <key>`…), used without a writing option or operand
-  (`sort -o`, `uniq IN OUT`, `tree -o`). Anything else is still denied. A helper that a reading
+  (`sort -o`, `uniq IN OUT`, `tree -o`), abbreviated long options included (`sort --out=`).
+  Anything else is still denied. A helper that a reading
   program's own configuration runs (a Git `core.fsmonitor` or textconv driver set in a
   user-level file) is beyond a textual guard, as before: the commit-set check and C6 remain.
 - **H4.** The request line is parsed with POSIX quoting on every OS (`Bash`). Model-authored
