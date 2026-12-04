@@ -4,7 +4,11 @@ All notable changes to this project are documented here. Versions follow
 [SemVer](https://semver.org/); pre-release tags (`-alpha`, `-beta`, `-rc`) are published as
 GitHub pre-releases.
 
-## Unreleased
+## v1.0.0-alpha.4
+
+### Known issues
+
+- #44: a hook that times out can let a call through without a decision.
 
 ### Claude Code
 
