@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from .processes import run_tree, unwind_on_sigterm
+from .processes import run_tree, start_detached, unwind_on_sigterm
 
 MARKER = Path(".saf") / "workspace.yaml"
 REQUIREMENTS_LOCK = "requirements.lock"
@@ -378,6 +378,10 @@ class Launcher:
     # Hosts do not order two plugins' session-start hooks: whether a framework registered a
     # moment after this one is silent at the session start (else a warning).
     late_framework_registration = False
+    # Events whose adapter run would be cancelled by the host before it ends: the launcher
+    # starts it detached and answers at once (`close_detached`). Empty: every firing is
+    # served inline, inside its budget.
+    detached_events: frozenset[str] = frozenset()
 
     def __init__(self, default_root: Path) -> None:
         self.root = Path(os.environ.get(self.root_variable) or default_root)
@@ -647,6 +651,20 @@ class Launcher:
         environment.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
         return environment
 
+    def close_detached(self, event: str, command: Sequence[str], raw: bytes) -> int:
+        """Start the adapter for `event` in a process of its own and answer at once.
+
+        For an event the host cancels before its closure ends (`detached_events`): Claude Code
+        gives `SessionEnd` hooks a short budget on exit, and the closure (the adapter, then
+        `end-session`) takes about 2 s; run inline, it was cut short and left the session open,
+        holding its workflow instance (issue #52). Detached, it outlives the hook; the hook's
+        budget no longer bounds it, the adapter's own deadline does. Its diagnostics go to
+        `<state>/<adapter>/<event>.log`.
+        """
+        log = self.state_dir() / self.adapter_id / f"{_kebab(event)}.log"
+        start_detached(command, input=raw, env=self.adapter_environment(), log=log)
+        return 0
+
     def run(self, argv: Sequence[str], stdin: Any, out: Any, err: Any,
             started: float | None = None) -> int:
         """Serve one firing; `started` is when the process started (wall clock)."""
@@ -712,6 +730,8 @@ class Launcher:
             "--workspace-dir", str(workspace.toplevel), "--workspace-root", workspace.root,
             "--started-at", f"{firing.budget.started:.6f}", *self.adapter_arguments(firing),
         ]
+        if event in self.detached_events:
+            return self.close_detached(event, command, raw)
         try:
             # Out of time, the adapter is asked to stop first: it stops a running harness
             # command with its tree (`processes.unwind_on_sigterm`), then it is killed. It
@@ -751,6 +771,11 @@ def started_at(value: str | None) -> float | None:
     if instant is None or not math.isfinite(instant) or instant > time.time():
         return None
     return instant
+
+
+def _kebab(event: str) -> str:
+    """`SessionEnd` / `sessionEnd` → `session-end`: an event name as a file name."""
+    return re.sub(r"(?<!^)(?=[A-Z])", "-", event).lower()
 
 
 __all__ = [

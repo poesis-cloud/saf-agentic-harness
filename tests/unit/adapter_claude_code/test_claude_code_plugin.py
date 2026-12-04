@@ -435,11 +435,11 @@ def test_session_end_closes_in_a_detached_process(
     adapter = root / "adapters" / "claude-code" / "adapter.py"
     adapter.parent.mkdir(parents=True)
     adapter.write_text(_CLOSING_ADAPTER, encoding="utf-8")
-    monkeypatch.setattr(LAUNCHER, "PLUGIN_ROOT", root)
+    monkeypatch.setattr(LAUNCHER, "root", root)
     monkeypatch.setenv("SAF_HARNESS_PYTHON", __import__("sys").executable)
     framework = tmp_path / "framework"
     framework.mkdir()
-    LAUNCHER.write_entry(LAUNCHER.framework_entry(launcher_env, PLUGIN), str(framework))
+    MODULE.write_entry(LAUNCHER.framework_entry(launcher_env, PLUGIN), str(framework))
     workspace = tmp_path / "ws"
     (workspace / ".saf").mkdir(parents=True)
     (workspace / ".saf" / "workspace.yaml").write_text(

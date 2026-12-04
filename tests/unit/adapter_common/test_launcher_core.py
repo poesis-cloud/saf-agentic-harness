@@ -492,6 +492,35 @@ def test_the_adapter_is_told_when_the_firing_started(
     assert float(argv[argv.index("--started-at") + 1]) == pytest.approx(started, abs=1e-5)
 
 
+_SESSION_END = {"github-copilot": "sessionEnd", "claude-code": "SessionEnd"}
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_only_a_detached_event_answers_before_its_closure_ends(
+    host: str, tmp_path: Path, budget_environment: None
+) -> None:
+    """Issue #52: Claude Code cancels `SessionEnd` before the closure ends, so its launcher
+    answers at once and the closure finishes on its own, logging to `session-end.log`. No such
+    cancellation was observed on Copilot: its closure stays inline, inside the budget."""
+    plugin = _Plugin(host, tmp_path, 30)
+    plugin.sleep(2)
+    event = _SESSION_END[host]
+    detached = event in plugin.launcher.detached_events
+    assert detached == (host == "claude-code")
+
+    code, out, _, elapsed = plugin.fire(event)
+
+    assert (code, out) == (0, "")
+    assert (elapsed < 1.5) == detached
+    deadline = time.monotonic() + 30
+    while not (plugin.adapter_dir / "argv.json").exists():
+        assert time.monotonic() < deadline, "the closure never ran"
+        time.sleep(0.1)
+    assert plugin.adapter_argv[:3] == ["hook", "--event", event]
+    log = tmp_path / "state" / host / "session-end.log"
+    assert log.is_file() == detached
+
+
 @pytest.mark.parametrize("host", HOSTS)
 def test_an_adapter_outliving_the_budget_is_stopped_and_the_call_denied(
     host: str, tmp_path: Path, budget_environment: None

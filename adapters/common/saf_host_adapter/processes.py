@@ -12,6 +12,10 @@ failure it reports:
   adapter stays in the launcher's process group (`group=False`), so a host cancelling the
   hook's process group still reaches it.
 
+One child is the exception: a closure the host would cancel before it ends (Claude Code's
+`SessionEnd`, issue #52) is started detached (`start_detached`), outside the hook's process
+group, and left to finish on its own.
+
 Windows stops a tree by parentage (`taskkill /T`), which reaches every descendant whatever its
 process group.
 """
@@ -23,6 +27,7 @@ import os
 import signal
 import subprocess
 import time
+from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
 # Bounded: a reaped-late zombie must not eat the hook's remaining budget.
@@ -120,6 +125,41 @@ def stop_tree(
                     break
                 time.sleep(0.05)
     return output
+
+
+def start_detached(
+    argv: Sequence[str],
+    *,
+    input: bytes,
+    env: Mapping[str, str] | None = None,
+    log: Path,
+) -> None:
+    """Start `argv` in a process of its own, feed it `input` and return at once.
+
+    The child has its own session on POSIX (a detached process in a process group of its own on
+    Windows), so a host cancelling the hook's process group does not reach it; it outlives the
+    caller and appends its stdout and stderr to `log`.
+    """
+    options: dict[str, Any] = {"start_new_session": True}
+    if os.name == "nt":
+        options = {"creationflags": getattr(subprocess, "DETACHED_PROCESS", 0)
+                   | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("ab") as sink:
+        process = subprocess.Popen(
+            list(argv),
+            stdin=subprocess.PIPE,
+            stdout=sink,
+            stderr=sink,
+            env=None if env is None else dict(env),
+            **options,
+        )
+    assert process.stdin is not None
+    try:
+        process.stdin.write(input)
+        process.stdin.close()
+    except OSError:
+        pass  # the child reads an empty payload and fails closed in its own log
 
 
 def unwind_on_sigterm() -> None:

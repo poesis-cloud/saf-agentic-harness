@@ -309,7 +309,10 @@ renders it (`make plugin-claude`):
   exit and cancels the hook past it, while the closure takes about 2 s. The launcher starts
   the adapter for `SessionEnd` in a process of its own (its own session on POSIX, a detached
   process on Windows) and answers at once; the closure outlives the hook and writes its
-  diagnostics to `<state>/claude-code/session-end.log`.
+  diagnostics to `<state>/claude-code/session-end.log`. It is the one firing the hook's
+  budget does not bound (the shared launcher core's `detached_events`): the adapter's own
+  deadline does. No such cancellation was observed on the Copilot runtime, whose closure stays
+  inline.
 
 ## Limited or unsupported boundaries, and their fallbacks
 

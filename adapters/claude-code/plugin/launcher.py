@@ -14,6 +14,9 @@ adapter ever runs:
 - the framework root from this host's registry entry (`hosts/claude-code/frameworks/<name>/root`);
 - an orchestrator selected in an unmarked folder told that it is not a SAF workspace.
 
+It serves `SessionEnd` detached (`detached_events`): Claude Code cancels that hook past a short
+budget on exit, before the closure ends (issue #52).
+
 Claude Code blocks a tool call only on exit 2 or a structured deny, so the adapter's answer is
 relayed only when it is one, a launcher defect exits 2 at `PreToolUse` and 1 everywhere else
 (an exit 2 at `Stop` would keep the agent running). It imports nothing outside the standard
@@ -107,6 +110,9 @@ class ClaudeCodeLauncher(Launcher):
     gating_event = GATING_EVENT
     hooks_file = Path("hooks") / "hooks.json"
     late_framework_registration = True
+    # Claude Code cancels a `SessionEnd` hook past a short budget on exit, before the closure
+    # ends (issue #52): it runs detached, its diagnostics in `<state>/claude-code/session-end.log`.
+    detached_events = frozenset({SESSION_END})
 
     def parse_arguments(self, argv: Sequence[str]) -> tuple[str, dict[str, str]]:
         if len(argv) != 1:
