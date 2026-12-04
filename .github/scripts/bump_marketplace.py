@@ -5,7 +5,12 @@
         <version> <ref> <sha>
 
 Creates the catalogue, or the plugin entry, when absent; otherwise bumps the entry's
-`version` and its GitHub `source` (`ref`, `sha`) and leaves everything else as it was.
+`version` and its `source` (`ref`, `sha`) and leaves everything else as it was.
+
+The source follows the host the catalogue serves: `github` in the Copilot catalogue, and a git
+`url` over HTTPS in the Claude Code catalogue (`.claude-plugin/marketplace.json`). Claude Code
+clones a `github` source over SSH on `claude plugin update` whenever an SSH key for github.com
+looks configured, with no HTTPS fallback (poesis-cloud/saf-marketplace#13).
 """
 
 from __future__ import annotations
@@ -23,6 +28,14 @@ DESCRIPTION = (
 )
 
 
+def source(path: Path, ref: str, sha: str) -> dict:
+    """The plugin source for the catalogue at `path`: HTTPS for Claude Code, `github` else."""
+    if path.parent.name == ".claude-plugin":
+        url = f"https://github.com/{REPOSITORY}.git"
+        return {"source": "url", "url": url, "ref": ref, "sha": sha}
+    return {"source": "github", "repo": REPOSITORY, "ref": ref, "sha": sha}
+
+
 def bump(path: Path, marketplace: str, version: str, ref: str, sha: str) -> dict:
     if path.is_file():
         catalogue = json.loads(path.read_text(encoding="utf-8"))
@@ -34,7 +47,7 @@ def bump(path: Path, marketplace: str, version: str, ref: str, sha: str) -> dict
         entry = {"name": PLUGIN, "description": DESCRIPTION, "license": "Apache-2.0"}
         plugins.append(entry)
     entry["version"] = version
-    entry["source"] = {"source": "github", "repo": REPOSITORY, "ref": ref, "sha": sha}
+    entry["source"] = source(path, ref, sha)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(catalogue, indent=2) + "\n", encoding="utf-8")
     return catalogue

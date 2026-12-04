@@ -4,6 +4,17 @@ All notable changes to this project are documented here. Versions follow
 [SemVer](https://semver.org/); pre-release tags (`-alpha`, `-beta`, `-rc`) are published as
 GitHub pre-releases.
 
+## Unreleased
+
+### Release
+
+- **The Claude Code catalogue entry is a git `url` over HTTPS**
+  (poesis-cloud/saf-marketplace#13). Claude Code cloned the `github` source over SSH on
+  `claude plugin update` whenever an SSH key for github.com looked configured, with no HTTPS
+  fallback, so the update failed on a machine whose key does not work with GitHub. The CD
+  bump now writes `{"source": "url", "url": "https://github.com/…", "ref", "sha"}` in
+  `.claude-plugin/marketplace.json`; the Copilot catalogue keeps its `github` source.
+
 ## v1.0.0-alpha.4
 
 ### Known issues
