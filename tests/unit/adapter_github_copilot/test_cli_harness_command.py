@@ -108,6 +108,32 @@ def test_a_turn_request_carries_the_observed_session_and_no_parent(rig: Rig) -> 
     assert _harness_calls(rig) == [("resolve-step-model", {"sessionId": TURN_SESSION, "parentSessionId": None})]
 
 
+def _model_report(slug: str) -> dict:
+    return {
+        "context": {"function": "resolve-step-model", "sessionId": TURN_SESSION},
+        "outcome": {"status": "resolved"},
+        "profile": {"slug": slug, "score": 9, "costRank": 8, "reason": "best"},
+    }
+
+
+@pytest.mark.parametrize("slug", ["claude-opus-4.8", "claude-opus-4.8-fast"])
+def test_a_retired_opus_profile_is_dispatched_on_the_offered_opus(rig: Rig, slug: str) -> None:
+    """#58: Copilot no longer offers `claude-opus-4.8`; a catalogue still naming it (organization
+    up to 1.0.0-alpha.5) has the step dispatched on `claude-opus-5.5`."""
+    rig.open_turn()
+    rig.runner.script["resolve-step-model"] = _model_report(slug)
+    reason = _command(rig, f"python {HARNESS} resolve-step-model")["permissionDecisionReason"]
+    assert f"dispatch the resolved profile '{slug}' with the model 'claude-opus-5.5'" in reason
+
+
+def test_a_profile_the_host_offers_verbatim_adds_no_model_directive(rig: Rig) -> None:
+    rig.open_turn()
+    rig.runner.script["resolve-step-model"] = _model_report("claude-opus-5.5")
+    reason = _command(rig, f"python {HARNESS} resolve-step-model")["permissionDecisionReason"]
+    assert "with the model" not in reason
+    assert _report_in(reason)["profile"]["slug"] == "claude-opus-5.5"
+
+
 def test_attribution_comes_from_the_payload_session_and_its_tracked_parent(rig: Rig) -> None:
     rig.open_turn()
     rig.open_step()

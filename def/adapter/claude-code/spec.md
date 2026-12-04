@@ -259,9 +259,10 @@ the shim follow the same rule:
 
 [`models.yaml`](../../../adapters/claude-code/models.yaml) maps every profile slug of the
 framework catalogue to an alias the `Agent` tool accepts (host fact 10). Several slugs may share
-an alias (`claude-opus-4.8` and `claude-opus-4.8-fast` both route to `opus`): the profile still
-drives the harness's choice, and the alias runs the account's current model of that family. Every
-hook load refuses a catalogue that names a slug `models.yaml` does not bind, as on Copilot.
+an alias (`claude-opus-5.5` and the retired `claude-opus-4.8` slugs all route to `opus`): the
+profile still drives the harness's choice, and the alias runs the account's current model of that
+family. Every hook load refuses a catalogue that names a slug `models.yaml` does not bind, as on
+Copilot.
 
 ## Plugin mode
 

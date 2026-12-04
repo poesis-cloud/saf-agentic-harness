@@ -3,10 +3,12 @@
 #
 # `hostModelId` is the exact string this runtime accepts as the `task` tool's `model` argument
 # and as a custom agent's frontmatter `model:` — the runtime's own model ids (identical to the
-# canonical slugs for the models below). Scope: models this runtime offered (2026-07) that also
-# appear in the framework catalogue. This file MUST track the models the host currently offers,
-# which can change after install: every hook load refuses a framework catalogue
-# (conf/model-profiles.conf.yaml) naming a profile slug this file does not bind.
+# canonical slugs for the current models below). Scope: models this runtime offers (checked
+# 2026-12-04 against its model catalogue, CLI 1.0.120) that also appear in the framework
+# catalogue. This file MUST track the models the host currently offers, which can change after
+# install: every hook load refuses a framework catalogue (conf/model-profiles.conf.yaml) naming
+# a profile slug this file does not bind, and a bound host id the host no longer offers blocks
+# every step resolved to it (#58).
 #
 # A model is only bindable here if a `task` subagent running on it gets a WRITE tool
 # (`create`/`edit` or `apply_patch`): the runtime picks a subagent's tools by model, not only
@@ -14,15 +16,23 @@
 # shell guard denies, so the step can never deliver. `gpt-5.3-codex` is NOT bound for that
 # reason: in the Copilot app (CLI runtime 1.0.102) a `task` subagent on it was observed with
 # only view, rg, glob, powershell, read/stop/list_powershell and skill, although its agent
-# declared `tools: [read, edit, search, execute, skill]`. Re-check before binding a new model.
+# declared `tools: [read, edit, search, execute, skill]`. `claude-opus-5.5` subagents wrote
+# their artifacts with `create`/`edit` (CLI 1.0.120, 2026-12-04). Re-check before binding a
+# new model.
 modelBindings:
   claude-fable-5:
     hostModelId: claude-fable-5
-  claude-opus-4.8:
-    hostModelId: claude-opus-4.8
-  claude-opus-4.8-fast:
-    hostModelId: claude-opus-4.8-fast
+  claude-opus-5.5:
+    hostModelId: claude-opus-5.5
   claude-sonnet-5:
     hostModelId: claude-sonnet-5
   claude-haiku-4.5:
     hostModelId: claude-haiku-4.5
+  # Retired slugs, still named by organization catalogues up to 1.0.0-alpha.5. Copilot no
+  # longer offers `claude-opus-4.8` (nor a fast Opus variant): both run on `claude-opus-5.5`,
+  # so those catalogues keep loading and dispatching. Drop them once no supported organization
+  # release names them.
+  claude-opus-4.8:
+    hostModelId: claude-opus-5.5
+  claude-opus-4.8-fast:
+    hostModelId: claude-opus-5.5

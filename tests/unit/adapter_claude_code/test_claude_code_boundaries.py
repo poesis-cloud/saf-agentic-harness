@@ -536,11 +536,11 @@ def test_h4_names_the_host_model_of_the_resolved_profile(rig: Rig) -> None:
     rig.open_turn()
     rig.runner.script["resolve-step-model"] = build_report(
         "resolve-step-model", "resolved",
-        profile={"slug": "claude-opus-4.8", "score": 9, "costRank": 8, "reason": "best"})
+        profile={"slug": "claude-opus-5.5", "score": 9, "costRank": 8, "reason": "best"})
     request = main_thread("PreToolUse", tool_name="Bash", tool_use_id="m", tool_input={
         "command": f"python3 {HARNESS} resolve-step-model", "description": "model"})
     reason = _specific(rig.fire(request))["permissionDecisionReason"]
-    assert "dispatch the resolved profile 'claude-opus-4.8' with the model 'opus'" in reason
+    assert "dispatch the resolved profile 'claude-opus-5.5' with the model 'opus'" in reason
 
 
 def _return(tool_use_id: str, worker: str | None, status: str = "completed", **extra) -> dict:
