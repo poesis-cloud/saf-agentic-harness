@@ -63,6 +63,27 @@ def test_an_existing_entry_is_bumped_and_everything_else_kept(tmp_path: Path) ->
     assert entry["source"]["ref"] == "plugin-v1.0.0" and entry["source"]["sha"] == SHA
 
 
+def test_the_claude_code_catalogue_gets_an_https_url_source(tmp_path: Path) -> None:
+    """saf-marketplace#13: `claude plugin update` clones a `github` source over SSH with no
+    HTTPS fallback; a git `url` over HTTPS (same ref and sha) updates without SSH."""
+    path = tmp_path / ".claude-plugin" / "marketplace.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"name": "poesis-saf-preview", "plugins": [
+        {"name": "poesis-saf-agentic-harness", "version": "1.0.0-alpha.4",
+         "source": {"source": "github", "repo": "poesis-cloud/saf-agentic-harness",
+                    "ref": "claude-plugin-v1.0.0-alpha.4", "sha": "b" * 40}},
+    ]}), encoding="utf-8")
+
+    assert BUMP.main([str(path), "poesis-saf-preview", "1.0.0-alpha.5",
+                      "claude-plugin-v1.0.0-alpha.5", SHA]) == 0
+
+    entry = json.loads(path.read_text(encoding="utf-8"))["plugins"][0]
+    assert entry["version"] == "1.0.0-alpha.5"
+    assert entry["source"] == {"source": "url",
+                               "url": "https://github.com/poesis-cloud/saf-agentic-harness.git",
+                               "ref": "claude-plugin-v1.0.0-alpha.5", "sha": SHA}
+
+
 def test_a_short_sha_is_refused(tmp_path: Path) -> None:
     assert BUMP.main([str(tmp_path / "m.json"), "m", "1", "r", "abc"]) == 2
 
