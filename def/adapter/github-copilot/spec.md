@@ -503,11 +503,11 @@ which the Copilot CLI, the app and VS Code all read. Its root (`PLUGIN_ROOT`) ho
 | `com.github.copilot/hooks/hooks.json` | the global hooks, as shell strings only (below), in the Copilot extension directory |
 | `VERSION` | the harness version, one line |
 | `requirements.lock` | the runtime requirements, hash-locked for every supported platform |
-| `launcher.py` | the stdlib-only launcher |
+| `launcher.py` | the stdlib-only launcher: this host's part over the shared launcher core |
 | `bin/saf-hook.sh`, `bin/saf-hook.ps1` | the shims every hook entry runs |
 | `bin/register.sh`, `bin/register.ps1` | the `sessionStart` registration, shell only |
 | `bin/launcher.sh`, `bin/launcher.ps1` | the stable launcher, copied into the registry |
-| `harness.py`, `src/`, `contracts/`, `adapters/github-copilot/`, `adapters/binding_contract.py` | the harness runtime |
+| `harness.py`, `src/`, `contracts/`, `adapters/github-copilot/`, `adapters/common/`, `adapters/binding_contract.py` | the harness runtime; `adapters/common/` also holds the launcher core (`saf_host_adapter/launcher.py`) |
 | `LICENSE`, `NOTICE`, `README.md` | the license, its notice, and the install instructions |
 
 The manifest validates against the official schema
@@ -590,7 +590,10 @@ Every global hook entry is a shell string, never `exec`, and reaches the plugin 
   ancestors holds `.saf/workspace.yaml`, or when the session has an `intents/` entry, and
   passes otherwise.
 - **`launcher.py`** imports the standard library only and parses on every supported Python.
-  It derives every path at runtime:
+  It is this host's part (version routing, the session record, the Local-runtime refusal,
+  the H0 notice, the answer shapes) over the launcher core every host's plugin shares
+  (`adapters/common/saf_host_adapter/launcher.py`, also stdlib only). It derives every path
+  at runtime:
   - the adapter's state folder: `$PLUGIN_DATA/state` (see [Session identity](#session-identity));
   - the governed workspace and the framework (see [Workspace resolution](#workspace-resolution));
   - the framework layout, from `<framework root>/.env`, as for every adapter. No
@@ -599,8 +602,20 @@ Every global hook entry is a shell string, never `exec`, and reaches the plugin 
   It applies the [fail-closed scope](#fail-closed-scope) and the
   [Local-runtime refusal](#local-runtime). It then runs the provisioned interpreter on
   `adapters/github-copilot/adapter.py hook --event <e> --framework-dir <framework root>
-  --workspace-dir <workspace>`, with the payload and its stdout, stderr and exit status
-  passed through unchanged.
+  --workspace-dir <workspace> --workspace-root <root> --started-at <firing start>`, with the
+  payload and its stdout, stderr and exit status passed through unchanged.
+  - **One budget per firing.** The launcher counts the firing's time from its own start (a
+    firing routed from another version keeps the router's start, `SAF_HOOK_STARTED_AT`),
+    against the `timeoutSec` of the event's entry in the rendered `hooks.json`. Every Git
+    call gets at most 20 s and only the time left, and so do provisioning's lock wait,
+    installer steps and import check at `sessionStart`; version routing and the adapter get
+    the time left before a reply margin (5 %, at least 2 s); the adapter counts its own
+    deadline from `--started-at`. Out of time, the adapter (or the routed launcher) is asked
+    to stop first, SIGTERM on POSIX, and stops a running harness command with its process
+    tree before it is killed with half the margin left; Windows stops the tree by parentage.
+    A governed firing out of time is **denied** at `preToolUse` (a structured `deny`), a
+    warning at `sessionStart`, and exit 2 elsewhere, never a silent pass. A scoped H0, which
+    the framework registers, is bounded by the adapter's deadline and each Git call only.
 
 ### Python provisioning
 
@@ -615,6 +630,10 @@ install.
   standard library's `venv` and `pip`. Both install from `requirements.lock` with
   `--require-hashes` and binaries only (`--only-binary=:all:`). `PIP_INDEX_URL` and
   `UV_INDEX_URL` are honored, so a mirror works.
+- **Within the `sessionStart` budget.** Waiting for another session's build, each installer
+  step and the import check get only the time left of the `sessionStart` hook, so an
+  install too slow for it fails, as a recorded failure and the warning with its remedy,
+  before the host's timeout. The next session retries.
 - **Ready.** The last step writes a `.ready` stamp into the environment. An environment
   without the stamp is never used: it is deleted and rebuilt. An exclusive OS file lock on
   the environment serializes concurrent sessions; a session that waits for it reuses the
@@ -745,7 +764,7 @@ committed.
 
 | Boundary / guarantee | Limitation in this runtime | Fallback |
 | --- | --- | --- |
-| Hook timeout | A timed-out `preToolUse` **fails open**. | Generous `timeoutSec` (120 s) on gating events. Every harness call of a firing is bounded by a deadline inside the event's registered `timeoutSec` (by 25 %, at least 5 s): a call that would start or run past it is stopped, its whole process tree killed (git children included: a process group on POSIX, `taskkill /T` on Windows) so no commit or revert outlives it, and is a harness failure, so the boundary DENIES while the host still honors the answer. Only a stall before the adapter runs (interpreter start) can still reach the host timeout. H5 still validates and reverts after the fact. |
+| Hook timeout | A timed-out `preToolUse` **fails open**. | Generous `timeoutSec` (120 s) on gating events. Every harness call of a firing is bounded by a deadline inside the event's registered `timeoutSec` (by 25 %, at least 5 s): a call that would start or run past it is stopped, its whole process tree killed (git children included: a process group on POSIX, `taskkill /T` on Windows) so no commit or revert outlives it, and is a harness failure, so the boundary DENIES while the host still honors the answer. The deadline counts from the firing's start, which the plugin launcher passes (`--started-at`), and the launcher bounds its own Git calls, version routing and the adapter by the same budget, answering a denial before the host's timeout. Only the shim's interpreter search before the launcher runs is outside it. H5 still validates and reverts after the fact. |
 | Shell writes (I9) | `powershell`/`bash` is an unmediated write channel: the guard is textual and advisory (a variable or an encoded command evades it). | Workspace paths named in a shell command are denied. H5 does not see shell writes, so the core bounds them: no harness commit carries their bytes, the harness advances workspace state only by promotion, and a dirtied unclaimed path fails function 8's staging-baseline check. A foreign Git commit can still carry them into the local workspace branch, outside the harness's guarantee (C6); C6's detect-and-remediate plane owns cleanup. Document "write through `create`/`edit`" in the agents. |
 | Folder trust | Repository hooks do not run in an untrusted folder (both hosts); the boundaries they register never fire, so the session stays ungoverned. | With `--hooks-target repo`, trust the folder (`--trust-folder` on the CLI). Prefer plugin hooks, which run regardless. A harness command in an ungoverned session is denied with a diagnosis. |
 | H0 inside a subagent | Agent-scoped hooks DO fire for an orchestrator dispatched as a subagent (observed, app 1.0.102), after `subagentStart`. | H0 leaves a worker session to H1 and never opens a root for an agent a governed session dispatched. The hint is part of every governed context. |

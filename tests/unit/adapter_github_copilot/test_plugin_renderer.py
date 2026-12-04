@@ -108,7 +108,9 @@ def test_a_non_empty_destination_is_refused(tmp_path: Path) -> None:
 def test_without_a_lock_or_uv_the_render_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(RENDER.shutil, "which", lambda name: None)
+    import plugin_renderer
+
+    monkeypatch.setattr(plugin_renderer.shutil, "which", lambda name: None)
 
     assert RENDER.main(["--dest", str(tmp_path / "plugin")]) == 1
     assert not (tmp_path / "plugin" / "plugin.json").exists()

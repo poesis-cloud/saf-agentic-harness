@@ -25,7 +25,8 @@ from real_harness_rig import build_real_harness
 BOOTSTRAP_ROOT = os.environ.get("SAF_PLUGIN_BOOTSTRAP_ROOT")
 
 pytestmark = pytest.mark.skipif(
-    not BOOTSTRAP_ROOT, reason="set SAF_PLUGIN_BOOTSTRAP_ROOT to a rendered plugin"
+    not BOOTSTRAP_ROOT or not (Path(BOOTSTRAP_ROOT) / "plugin.json").is_file(),
+    reason="set SAF_PLUGIN_BOOTSTRAP_ROOT to a rendered Copilot plugin",
 )
 
 

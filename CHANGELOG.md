@@ -15,6 +15,29 @@ GitHub pre-releases.
   bump now writes `{"source": "url", "url": "https://github.com/…", "ref", "sha"}` in
   `.claude-plugin/marketplace.json`; the Copilot catalogue keeps its `github` source.
 
+### Shared plugin layer
+
+- **One plugin layer for every host.** The hook entry
+  (`adapters/common/saf_host_adapter/entry.py`), the stdlib-only launcher core
+  (`adapters/common/saf_host_adapter/launcher.py`, shipped in every plugin) and the plugin
+  renderer (`adapters/plugin_renderer.py`) are shared. Each host keeps only what differs: its
+  event names, answer shapes and failure rule (Copilot denies on any non-zero exit, Claude
+  Code only on exit 2), Copilot's version routing, session record and Local-runtime refusal,
+  Claude Code's intent record, relay check and held turn, and its `SessionEnd` closure,
+  still detached (#52): a host lists such events in `detached_events`. The rendered
+  Copilot plugin is unchanged but for the moved code.
+- **A hook firing stays inside its timeout end to end** (#44). Both hosts fail a timed-out
+  gating hook open. The launcher now counts the firing's budget from its own start against
+  the timeout of the event's rendered hook entry: every Git call, provisioning at the session
+  start and the adapter (and, on Copilot, version routing) get only the time left, the
+  adapter counts its harness deadline from the firing's start (`--started-at`), and a
+  governed firing out of time is denied at the gating event before the host's timeout (a
+  failure with its reason elsewhere). An adapter out of time is asked to stop first and
+  stops its running harness command's tree, so no commit or revert lands after the denial.
+  A stalled Git call or install is now a remedy, not a launcher crash.
+- **CI bootstraps the Claude Code plugin** on Linux, macOS and Windows, Python 3.10 and 3.13,
+  as it does the Copilot plugin; CD publishes both plugin branches from one matrix job.
+
 ## v1.0.0-alpha.4
 
 ### Known issues

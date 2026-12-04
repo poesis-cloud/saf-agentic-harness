@@ -116,6 +116,48 @@ def test_the_entry_hands_the_deadline_to_the_build(rig: Rig) -> None:
     assert before + 85 < deadline < time.monotonic() + 91
 
 
+@pytest.mark.parametrize("scoped", [False, True])
+def test_the_deadline_counts_from_the_firings_start(rig: Rig, scoped: bool) -> None:
+    """Issue #44: in plugin mode the launcher passes the instant the host fired the hook
+    (`--started-at`), so the time it spent before the adapter ran is spent."""
+    import io
+    import json
+
+    seen = []
+
+    def build(*arguments):
+        seen.append(arguments)
+        return rig.adapter, rig.binding
+
+    event = "userPromptTransformed" if scoped else "preToolUse"
+    argv = ["hook", "--event", event, "--started-at", f"{time.time() - 30:.6f}"]
+    if scoped:
+        argv += ["--agent", "orchestrator"]
+    before = time.monotonic()
+    code = ENTRY.run_hook(
+        argv, io.BytesIO(json.dumps({"sessionId": HOST}).encode()), io.StringIO(),
+        io.StringIO(), build=build,
+    )
+    assert code == 0
+    assert before + 59 < seen[-1][3] < time.monotonic() + 61
+
+
+@pytest.mark.parametrize("started_at", ["nan", "inf"])
+def test_a_firing_start_that_is_no_instant_fails_closed(rig: Rig, started_at: str) -> None:
+    import io
+
+    stderr = io.StringIO()
+    code = ENTRY.run_hook(
+        ["hook", "--event", "preToolUse", "--started-at", started_at],
+        io.BytesIO(b"{}"), io.StringIO(), stderr, build=lambda *_: (rig.adapter, rig.binding),
+    )
+    assert code == 2 and "is not an instant" in stderr.getvalue()
+
+
+def test_a_firing_start_that_is_no_number_fails_closed() -> None:
+    assert ENTRY.main(["hook", "--event", "preToolUse", "--started-at", "soon"]) == 2
+
+
 def test_the_real_subprocess_runner_honors_its_timeout() -> None:
     from saf_host_adapter.runner import run_subprocess
 
