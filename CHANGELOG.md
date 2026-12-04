@@ -6,6 +6,16 @@ GitHub pre-releases.
 
 ## Unreleased
 
+### Models
+
+- **Opus steps run on `claude-opus-5.5`** (#58). GitHub Copilot no longer offers
+  `claude-opus-4.8`, and offers no fast Opus variant, so every governed step resolved to
+  `claude-opus-4.8` or `claude-opus-4.8-fast` stopped before its dispatch on the Copilot hosts.
+  Both adapters bind the new catalogue slug `claude-opus-5.5` (Copilot host id
+  `claude-opus-5.5`, Claude Code alias `opus`). The retired slugs stay bound for organization
+  catalogues up to 1.0.0-alpha.5: on Copilot they now dispatch `claude-opus-5.5`, on Claude Code
+  still `opus`.
+
 ### Release
 
 - **The Claude Code catalogue entry is a git `url` over HTTPS**
