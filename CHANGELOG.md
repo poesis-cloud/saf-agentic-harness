@@ -6,7 +6,7 @@ GitHub pre-releases.
 
 ## v1.0.0-alpha.5
 
-### Known issues
+### Known issue
 
 - #60: on GitHub Copilot, the I9 shell guard denies read-only commands that name the
   workspace (`git log`, `git status`, `find … -print`), which Claude Code lets through.
