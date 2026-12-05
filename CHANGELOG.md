@@ -4,7 +4,12 @@ All notable changes to this project are documented here. Versions follow
 [SemVer](https://semver.org/); pre-release tags (`-alpha`, `-beta`, `-rc`) are published as
 GitHub pre-releases.
 
-## Unreleased
+## v1.0.0-alpha.5
+
+### Known issue
+
+- #60: on GitHub Copilot, the I9 shell guard denies read-only commands that name the
+  workspace (`git log`, `git status`, `find … -print`), which Claude Code lets through.
 
 ### Models
 
