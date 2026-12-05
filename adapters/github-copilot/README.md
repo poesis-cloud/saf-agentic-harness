@@ -9,9 +9,12 @@ this runtime, is [`def/adapter/github-copilot/spec.md`](../../def/adapter/github
 
 ```text
 adapters/github-copilot/
-  adapter.py            hook entry:  <python> adapter.py hook --event <event> [--agent <slug>] --framework-dir <fw>
-  render_plugin.py      renders the harness PLUGIN (Agent Plugins 1.0) — `make plugin`
-  plugin/               the plugin's launcher.py, shims (bin/) and README
+  adapter.py            hook entry (the shared saf_host_adapter.entry, for this host):
+                        <python> adapter.py hook --event <event> [--agent <slug>] --framework-dir <fw>
+  render_plugin.py      renders the harness PLUGIN (Agent Plugins 1.0; the shared
+                        adapters/plugin_renderer.py, for this host) — `make plugin`
+  plugin/               the plugin's launcher.py (this host's part over the shared
+                        saf_host_adapter.launcher core), shims (bin/) and README
   install.py            the developer install: renders hooks.yaml + agent-hooks.yaml with absolute paths
   hooks.yaml            global hooks (source of truth, NOT installable as-is)
   agent-hooks.yaml      orchestrator-scoped H0 hooks (rendered into agent frontmatter)
