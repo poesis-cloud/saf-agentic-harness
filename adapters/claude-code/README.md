@@ -9,9 +9,12 @@ this folder holds only what is specific to Claude Code.
 
 ```text
 adapters/claude-code/
-  adapter.py             hook entry:  <python> adapter.py hook --event <Event> --framework-dir <fw>
-  render_plugin.py       renders the harness PLUGIN for Claude Code — `make plugin-claude`
-  plugin/                the plugin's launcher.py, shim (bin/) and README
+  adapter.py             hook entry (the shared saf_host_adapter.entry, for this host):
+                         <python> adapter.py hook --event <Event> --framework-dir <fw>
+  render_plugin.py       renders the harness PLUGIN for Claude Code (the shared
+                         adapters/plugin_renderer.py, for this host) — `make plugin-claude`
+  plugin/                the plugin's launcher.py (this host's part over the shared
+                         saf_host_adapter.launcher core), shim (bin/) and README
   hooks.yaml             global hooks (source of truth, rendered into hooks/hooks.json)
   tools.yaml             tool names + payload keys (validated by contracts/conf/adapters/tools.conf.schema.json)
   models.yaml            canonical model slug -> Claude Code model alias
