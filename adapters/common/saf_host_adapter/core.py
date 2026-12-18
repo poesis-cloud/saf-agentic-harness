@@ -39,7 +39,8 @@ from .paths import host_basename, is_within, relativize, resolve_host_path, work
 from .payload import HookInput, MalformedPayloadError, ToolCall, sanitize_identifier
 from .reports import ContextRenderer, describe_report, read_status
 from .runner import CommandRunner, HarnessCommandError
-from .shell_reads import discard_harmless_redirections, is_read_only
+from .shell_reads import is_read_only
+from .shell_words import shell_words
 from .tracker import (
     STEP_ORIGIN,
     TURN_ORIGIN,
@@ -192,39 +193,22 @@ _OUTPUT_REDIRECTION = re.compile(r"^(?:\d+|&)?>(?:>|&|\|)?")
 _GIT_REVISION_PATH = re.compile(r"^(?![A-Za-z]:)[^:/\\$]+:(?!//)(?P<path>.+)$")
 
 
-def _cut_redirections(token: str, quote: str, escape: str) -> tuple[list[tuple[str, bool]], str]:
-    """Cut a whitespace token before each unquoted output redirection, given the quote open
-    before it: `ok>x.md` is `ok` then `>x.md`, `report2>x` is `report2` then `>x`, and
-    `2>x`, `&>x`, `>>x` stay whole (a descriptor counts only as a whole word). Answers the
-    pieces, each with whether it is a redirection, and the quote still open after it."""
-    pieces: list[tuple[str, bool]] = []
-    start, redirection, escaped, after_operator = 0, False, False, -1
-    for index, char in enumerate(token):
-        if escaped:
-            escaped = False
-        elif char == escape and quote != "'":
-            escaped = True
-        elif quote:
-            quote = "" if char == quote else quote
-        elif char in "'\"":
-            quote = char
-        elif char == ">" and index == after_operator:
-            after_operator = -1  # `>>`: one operator
-        elif char == ">":
-            after_operator = index + 1
-            prefix = token[start:index]
-            if not redirection and (prefix.isdigit() or prefix == "&"):
-                cut = start
-            elif prefix.endswith("&"):
-                cut = index - 1
-            else:
-                cut = index
-            if cut > start:
-                pieces.append((token[start:cut], redirection))
-            start, redirection = cut, True
-    if start < len(token) or not pieces:
-        pieces.append((token[start:], redirection))
-    return pieces, quote
+# After a separator, the next word is in command position; after a keyword in command
+# position, it still is. Only there is `[[` the bash conditional (`echo [[ ok > x ]]` writes x).
+_COMMAND_SEPARATORS = frozenset({";", "&&", "||", "|", "|&", "&", "(", ";;"})
+_COMMAND_KEYWORDS = frozenset(
+    {"!", "{", "if", "then", "else", "elif", "do", "while", "until", "time"}
+)
+_DESCRIPTOR_WORD = re.compile(r"[0-9]+")
+
+
+def _discards(operator: str, target: str, powershell: bool) -> bool:
+    """Whether a redirection writes no file: merged or closed output (`2>&1`, `>&2`,
+    `2>& 1`, `2>&-`), or discarded output (`>/dev/null`, in a POSIX shell only: PowerShell
+    writes `\\dev\\null` on the current drive)."""
+    if operator.endswith("&") and (target == "-" or _DESCRIPTOR_WORD.fullmatch(target)):
+        return True
+    return not powershell and target == "/dev/null"
 
 
 # The deny reason is the ONLY preToolUse field the runtime shows the agent, so it carries the
@@ -1130,35 +1114,62 @@ class Adapter:
         `<rev>:<path>` object name counts as a path from the repository root: the workspace
         when `cwd` is inside it.
 
-        A redirection is not a path: discarded or merged output (`2>&1`, `2>/dev/null`)
-        names nothing, and the target of an output redirection (`>x`, `ok>x`, `2>>x`, or the
-        token after a lone `>`) is always a path, a bare new name or a leading `-` included.
-        A `>` within quotes (`--format='%h > %s'`) is no redirection. In PowerShell,
-        `/dev/null` is a file like any other.
+        A redirection is not a path: discarded, merged or closed output (`2>&1`, `2>& 1`,
+        `2>&-`, `2>/dev/null`) names nothing, and the target of an output redirection (`>x`,
+        `ok>x`, `2>>x`, or the word after a lone `>`) is always a path, a bare new name or a
+        leading `-` included. The words come from `shell_words`, which follows quotes,
+        comments, line breaks, here-documents and substitutions, so a `>` inside quotes
+        (`--format='%h > %s'`) or a comment is no redirection, and a quote inside a comment
+        or a quoted here-document hides nothing. Neither is a `>` comparing strings in a bash
+        `[[ … ]]` nor the `>(` of a process substitution. In PowerShell, `/dev/null` is a file
+        like any other.
         """
         powershell = self._invocation.windows
-        escape = "`" if powershell else "\\"
-        pathspecs_only = redirected = False
-        quote = ""
-        for token in discard_harmless_redirections(command, powershell).split():
-            pieces, quote = _cut_redirections(token, quote, escape)
-            for piece, redirection in pieces:
-                if redirection:
-                    operator = _OUTPUT_REDIRECTION.match(piece)
-                    target = piece[operator.end() if operator else 0 :].strip(_TOKEN_TRIM)
-                    if target and self._names_redirection_target(target, cwd):
-                        return target
-                    redirected = not target
+        pathspecs_only = in_test = False
+        command_position = True
+        pending: str | None = None  # a lone redirection operator, before its target word
+        for word in shell_words(command, powershell):
+            if word is None:  # an unquoted line break ends the command
+                pathspecs_only = in_test = False
+                pending, command_position = None, True
+                continue
+            text, redirection = word
+            leads = text in _COMMAND_SEPARATORS or (
+                command_position and text in _COMMAND_KEYWORDS
+            )
+            if in_test and ("]]" in text or any(mark in text for mark in ";&|")):
+                in_test = False
+            elif command_position and text == "[[" and not powershell:
+                in_test = True
+            command_position = leads
+            if redirection:
+                operator = _OUTPUT_REDIRECTION.match(text)
+                cut = operator.end() if operator else 1
+                target = text[cut:].strip(_TOKEN_TRIM)
+                if not target:
+                    pending = None if in_test and text == ">" else text[:cut]
                     continue
-                candidate = piece.strip(_TOKEN_TRIM)
-                if not candidate:
-                    if any(separator in piece for separator in ";|&"):
-                        pathspecs_only = redirected = False
-                    continue
-                if redirected:
-                    redirected = False
-                    if self._names_redirection_target(candidate, cwd):
+                pending = None
+                if not _discards(text[:cut], target, powershell) and (
+                    self._names_redirection_target(target, cwd)
+                ):
+                    return target
+                continue
+            candidate = text.strip(_TOKEN_TRIM)
+            if pending is not None:
+                operator_text, pending = pending, None
+                if powershell or not text.startswith((">(", "<(")):
+                    if candidate and not _discards(operator_text, candidate, powershell) and (
+                        self._names_redirection_target(candidate, cwd)
+                    ):
                         return candidate
+                    continue
+            # A quoted word may hold several (`sh -c "rm workspace/x"`): each counts.
+            for part in text.split():
+                candidate = part.strip(_TOKEN_TRIM)
+                if not candidate:
+                    if any(separator in part for separator in ";|&"):
+                        pathspecs_only = False
                     continue
                 if candidate == "--":
                     pathspecs_only = True

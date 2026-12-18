@@ -168,3 +168,20 @@ def test_powershell_keeps_dev_null_as_the_file_it_is() -> None:
     assert discard_harmless_redirections(command, powershell=True).split() == [
         "Write-Output", "x", ">/dev/null"]
     assert not is_read_only("ls x >/dev/null", powershell=True)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["rm 'report>&1;backup'", 'rm "a 2>/dev/null"', "echo a\\>/dev/null", "rm $'x>&2'"],
+)
+def test_quoted_or_escaped_text_is_never_discarded(command: str) -> None:
+    """Second review of #71: `rm 'report>&1;backup'` names one file; dropping `>&1` from
+    inside the quotes made the guard check two names that do not exist."""
+    assert discard_harmless_redirections(command) == command
+
+
+def test_a_target_ends_at_the_next_redirection() -> None:
+    """`2>&1>/dev/null` merges stderr into the terminal and discards stdout: no file."""
+    assert discard_harmless_redirections("echo ok 2>&1>/dev/null").split() == ["echo", "ok"]
+    assert is_read_only("ls portfolio 2>&1>/dev/null")
+    assert discard_harmless_redirections("ls 2>&1x").split() == ["ls", "2>&1x"]

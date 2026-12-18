@@ -891,6 +891,12 @@ def _shell_from_the_workspace(command: str) -> dict:
         "npm --prefix /home/user/front test 2>&-",
         "git -C /home/user/front log --format='%h>%s' -3",
         "echo a\\>b",
+        "npm --prefix /home/user/front test 2>&1>/dev/null",
+        "[[ z > a ]] && echo later",
+        "if [[ z > a ]]; then echo yes; fi",
+        "echo ok > >(cat)",
+        "echo ok # not > here.md",
+        "cat <<'EOF'\n> a quoted > line\nEOF",
     ],
 )
 def test_a_discarded_or_merged_output_names_no_workspace_path(rig: Rig, command: str) -> None:
@@ -915,6 +921,17 @@ def test_a_discarded_or_merged_output_names_no_workspace_path(rig: Rig, command:
         "echo ok > -log.txt",
         "echo ok>-log.txt",
         "echo ok 2>& log.txt",
+        "echo ok >& log.txt",
+        "echo ok # don't redirect here\necho changed >new.md",
+        "echo $'it\\'s' >new.md",
+        "cat <<'EOF' >/tmp/x\ndon't\nEOF\necho changed >new.md",
+        "printf '%s' \"$(cat <<'EOF'\nDon't stop\nEOF\n)\" && echo changed >new.md",
+        'echo "a $(echo b >new.md) c"',
+        "echo [[ ok > new.md ]]",
+        "x=1 [[ z > new.md ]]",
+        "echo then [[ z > new.md ]]",
+        "[[ z > a ]]>new.md",
+        "[[ z > a ]]&&echo ok > new.md",
     ],
 )
 def test_a_redirection_into_the_workspace_is_denied(rig: Rig, command: str) -> None:
@@ -925,14 +942,14 @@ def test_a_redirection_into_the_workspace_is_denied(rig: Rig, command: str) -> N
     assert "references the governed workspace path" in reason
 
 
-def test_a_digit_ending_a_file_name_is_no_descriptor(tmp_path: Path, binding) -> None:
-    """`rm report2>/dev/null` deletes `report2`: the `2` is the file's, so the guard checks
-    `report2`, which exists in the workspace, not `report`."""
+def _rig_over(tmp_path: Path, binding, files: tuple[str, ...]) -> tuple[Rig, Path]:
+    """A rig whose workspace is a real folder holding `files`, its turn open."""
     from claude_rig import PYTHON, Adapter, ContextRenderer, FakeRunner, HarnessInvocation, SessionTracker
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    (workspace / "report2").write_text("x", encoding="utf-8")
+    for name in files:
+        (workspace / name).write_text("x", encoding="utf-8")
     tracker, runner = SessionTracker(tmp_path / "state"), FakeRunner()
     adapter = Adapter(
         binding=binding,
@@ -950,10 +967,42 @@ def test_a_digit_ending_a_file_name_is_no_descriptor(tmp_path: Path, binding) ->
     )
     rig = Rig(adapter, runner, tracker, binding, [])
     rig.open_turn()
+    return rig, workspace
 
-    def shell(command: str) -> dict:
-        return {**main_thread("PreToolUse", tool_name="Bash", tool_use_id="toolu_digit",
-                              tool_input={"command": command}), "cwd": str(workspace)}
 
-    assert "'report2'" in _deny_reason(rig.fire(shell("rm report2>/dev/null")))
-    assert rig.fire(shell("rm scratch2>/dev/null")) is None
+def _shell_in(folder: Path, command: str) -> dict:
+    return {**main_thread("PreToolUse", tool_name="Bash", tool_use_id="toolu_in",
+                          tool_input={"command": command}), "cwd": str(folder)}
+
+
+def test_a_digit_ending_a_file_name_is_no_descriptor(tmp_path: Path, binding) -> None:
+    """`rm report2>/dev/null` deletes `report2`: the `2` is the file's, so the guard checks
+    `report2`, which exists in the workspace, not `report`."""
+    rig, workspace = _rig_over(tmp_path, binding, ("report2",))
+    assert "'report2'" in _deny_reason(rig.fire(_shell_in(workspace, "rm report2>/dev/null")))
+    assert rig.fire(_shell_in(workspace, "rm scratch2>/dev/null")) is None
+
+
+def test_a_quoted_name_is_never_cut_by_a_redirection_inside_it(tmp_path: Path, binding) -> None:
+    """Second review of #71: `rm 'report>&1;backup'` deletes the file of that name, so the
+    `>&1` inside the quotes is text, not merged output to discard."""
+    rig, workspace = _rig_over(tmp_path, binding, ("report>&1;backup",))
+    reason = _deny_reason(rig.fire(_shell_in(workspace, "rm 'report>&1;backup'")))
+    assert "'report>&1;backup'" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'sh -c "rm -rf workspace/portfolio"',
+        "python3 - <<'EOF'\npath = 'workspace/portfolio/x.md'\nEOF",
+        "python3 - <<EOF\npath = 'workspace/portfolio/x.md'\nEOF",
+    ],
+)
+def test_a_name_inside_a_quoted_string_or_a_script_still_counts(
+    tmp_path: Path, binding, command: str
+) -> None:
+    """Words are read whole now, quotes included: a quoted string or a here-document script
+    naming the workspace is still denied, word by word, as before."""
+    rig, _ = _rig_over(tmp_path, binding, ())
+    assert "'workspace/portfolio" in _deny_reason(rig.fire(_shell_in(tmp_path, command)))

@@ -393,8 +393,16 @@ own permission flow still applies to what the harness lets through.
      `2>&-`, `2>/dev/null`, `&>/dev/null`) names nothing. A descriptor number is a whole word:
      in `rm report2>/dev/null` the `2` belongs to `report2`. In PowerShell, `/dev/null` is an
      ordinary path and only `$null` discards. The target of an output redirection (`>x`,
-     `2>>x`, `&>x`, attached as in `ok>x`, or the token after a lone `>`, outside quotes and
-     escapes) is always a path reference, a bare new name or a name opening with `-` included.
+     `2>>x`, `&>x`, attached as in `ok>x`, or the token after a lone `>`) is always a path
+     reference, a bare new name or a name opening with `-` included.
+   - The guard reads the words as the shell does. Quoted or escaped text holds no operator
+     (`rm 'report>&1;backup'` names one file). A comment (`#` opening a word, PowerShell
+     `<# … #>`) holds no word, and a quote inside it opens nothing. An unquoted line break
+     ends a command. A here-document (`<<'EOF'`) or PowerShell here-string body holds no
+     redirection, but its words still count for the names they hold; the substitutions of
+     an unquoted body, and `$( … )` or backticks inside double quotes, are read as commands.
+     A `>` comparing strings in a bash `[[ … ]]` that opens a command, and the `>(` of a
+     process substitution, are no redirection.
 
 ### H5/H6 — postToolUse / postToolUseFailure
 

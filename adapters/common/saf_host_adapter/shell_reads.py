@@ -36,6 +36,8 @@ import shlex
 import shutil
 from typing import Callable
 
+from .shell_words import mask_quoted
+
 # Shell builtins: no executable is looked up for them.
 _BUILTINS = frozenset({"cd", "echo", "false", "pwd", "test", "true", "["})
 # Programs that read files or print, and cannot write a file by themselves.
@@ -54,14 +56,16 @@ _GIT_EXECUTING = ("--ext-diff", "--textconv", "--filters", "--output", "--exec-p
                   "--config-env", "--upload-pack", "--receive-pack")
 _OPERATORS = frozenset({";", "&&", "||", "|"})
 # Discarded or merged output. A descriptor number counts only as a whole word: in
-# `report2>/dev/null` the `2` is the file's, and only `>/dev/null` is discarded.
+# `report2>/dev/null` the `2` is the file's, and only `>/dev/null` is discarded. A target
+# ends at a blank, an operator or another redirection (`2>&1>/dev/null`).
 _DESCRIPTOR = r"(?:(?<![^\s;&|()])\d+)"
+_TARGET_END = r"(?![^\s;&|()<>])"
 # `2>&1`, `>&2`, `2>& 1`, `2>&-`: merged or closed, any shell.
-_MERGED = rf"{_DESCRIPTOR}?>&\s*(?:\d+|-)(?![^\s;&|)])"
+_MERGED = rf"{_DESCRIPTOR}?>&\s*(?:\d+|-){_TARGET_END}"
 # `2>/dev/null`, `>/dev/null`, `&>/dev/null`: discarded, POSIX only (PowerShell writes a file
 # `\dev\null` on the current drive). `/dev/null` only as a whole word: `2>/dev/null/../x`
 # names a file.
-_DISCARDED = rf"(?:{_DESCRIPTOR}|&)?>>?\s*/dev/null(?![^\s;&|)])"
+_DISCARDED = rf"(?:{_DESCRIPTOR}|&)?>>?\s*/dev/null{_TARGET_END}"
 _HARMLESS_REDIRECTIONS = {
     False: re.compile(f"{_DISCARDED}|{_MERGED}"),
     True: re.compile(_MERGED),
@@ -72,8 +76,14 @@ _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 def discard_harmless_redirections(command: str, powershell: bool = False) -> str:
     """`command` without its discarded or merged output (`2>&1`, `2>/dev/null`…): they name
     no file, for this check and for the I9 guard alike. A redirection to a file stays, and
-    so does `/dev/null` in PowerShell, where it is a file."""
-    return _HARMLESS_REDIRECTIONS[powershell].sub(" ", command)
+    so does `/dev/null` in PowerShell, where it is a file. Only what the shell reads as an
+    operator is discarded: quoted or escaped text (`rm 'report>&1;backup'`) stays whole."""
+    masked = mask_quoted(command, powershell)
+    pieces, kept = [], 0
+    for harmless in _HARMLESS_REDIRECTIONS[powershell].finditer(masked):
+        pieces += [command[kept:harmless.start()], " "]
+        kept = harmless.end()
+    return "".join(pieces) + command[kept:]
 
 
 def is_read_only(

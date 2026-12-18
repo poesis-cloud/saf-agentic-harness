@@ -1,0 +1,113 @@
+"""The words the I9 guard checks: a quote state must never leak past what the shell reads."""
+
+from __future__ import annotations
+
+import pytest
+
+from saf_host_adapter.shell_words import Word, mask_quoted, shell_words
+
+
+def _texts(command: str, powershell: bool = False) -> list[str | None]:
+    return [None if word is None else word.text for word in shell_words(command, powershell)]
+
+
+def _redirections(command: str, powershell: bool = False) -> list[str]:
+    return [word.text for word in shell_words(command, powershell) if word and word.redirection]
+
+
+def test_attached_operators_are_cut_and_a_descriptor_is_a_whole_word() -> None:
+    assert shell_words("echo ok>a.md report2>b 2>c &>d x&>e >>f 2>>g") == [
+        Word("echo", False), Word("ok", False), Word(">a.md", True), Word("report2", False),
+        Word(">b", True), Word("2>c", True), Word("&>d", True), Word("x", False),
+        Word("&>e", True), Word(">>f", True), Word("2>>g", True),
+    ]
+    assert _redirections("echo ok 2>&1>/dev/null") == ["2>&1", ">/dev/null"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["git log --format='%h>%s' -3", 'echo "a>b"', "echo a\\>b", "echo $'a\\'>b'"],
+)
+def test_a_quoted_or_escaped_angle_bracket_is_text(command: str) -> None:
+    assert _redirections(command) == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo ok # don't redirect here\necho changed >new.md",
+        "echo ok;# don't\necho changed >new.md",
+        "echo $'it\\'s' >new.md",
+        "cat <<'EOF' >/tmp/x\ndon't\nEOF\necho changed >new.md",
+        "cat <<-\"EOF\"\n\tdon't\n\tEOF\necho changed >new.md",
+        "git commit -F- <<'EOF' && echo changed >new.md\nDon't stop\nEOF",
+        "git commit -m \"$(cat <<'EOF'\nDon't stop\nEOF\n)\" && echo changed >new.md",
+    ],
+)
+def test_no_quote_leaks_past_a_comment_an_ansi_quote_or_a_here_document(command: str) -> None:
+    """Live review of #71: the apostrophe of `don't` in a comment made the next line's
+    redirection look quoted, so it was never checked."""
+    assert _redirections(command)[-1] == ">new.md"
+
+
+def test_a_comment_holds_no_redirection_and_hash_inside_a_word_is_text() -> None:
+    assert _texts("echo ok # x > y.md") == ["echo", "ok"]
+    assert _redirections("echo a#b>c.md") == [">c.md"]
+
+
+def test_a_line_break_outside_quotes_ends_the_command() -> None:
+    assert _texts("echo a\necho b") == ["echo", "a", None, "echo", "b"]
+    assert _texts("echo 'a\nb'") == ["echo", "'a\nb'"]
+    assert _texts("echo a \\\n  b") == ["echo", "a", "b"]
+
+
+def test_a_here_document_body_holds_words_but_only_its_substitutions_redirect() -> None:
+    """A body may be a script (`python3 - <<'EOF'`): its words are still checked for the
+    names they hold, never as redirections. An unquoted body's substitutions run."""
+    assert _texts("cat <<'EOF'\n> quoted 'lines\nEOF") == [
+        "cat", "<<'EOF'", None, ">", "quoted", "'lines", None, None]
+    assert _redirections("cat <<'EOF'\n> quoted > lines\nEOF") == []
+    assert _redirections("cat <<EOF\n$(echo hi >new.md) don't\nEOF") == [">new.md"]
+    assert _redirections("cat <<<'here' >s.md") == [">s.md"]
+
+
+def test_a_command_substitution_inside_double_quotes_is_read_as_commands() -> None:
+    assert _texts('echo "a $(echo "b" >new.md) c"') == [
+        "echo", '"a $(echo', '"b"', ">new.md", ' c"']
+    assert _texts('cat "$(pwd)/workspace/x"') == ["cat", '"$(pwd', '/workspace/x"']
+    assert _redirections("echo \"`date >new.md`\"") == [">new.md"]
+
+
+def test_a_process_substitution_is_no_redirection() -> None:
+    assert _texts("echo ok > >(cat)") == ["echo", "ok", ">", ">(cat)"]
+    assert _redirections("echo ok 2>(cat)") == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "Write-Output ok # don't\nWrite-Output x >new.md",
+        "<# don't #> Write-Output x >new.md",
+        "Write-Output a<# don't #> >new.md",
+        "$t = @'\ndon't\n'@\nWrite-Output x >new.md",
+        '$t = @"\ndon"t\n"@\nWrite-Output x >new.md',
+        "Write-Output 'it''s' >new.md",
+        'Write-Output "a`"b" >new.md',
+    ],
+)
+def test_powershell_comments_here_strings_and_escapes_leak_no_quote(command: str) -> None:
+    assert _redirections(command, powershell=True)[-1] == ">new.md"
+
+
+def test_powershell_has_no_process_substitution_and_a_backslash_is_text() -> None:
+    assert _redirections("Write-Output x >(Get-Item y)", powershell=True) == [">(Get-Item"]
+    assert _redirections("Write-Output a\\>b", powershell=True) == [">b"]
+
+
+def test_the_mask_hides_what_is_quoted_or_escaped_and_keeps_the_length() -> None:
+    command = "rm 'report>&1;backup' x\\>y $'a\\'b' \"c\\\"d\" e"
+    masked = mask_quoted(command)
+    assert len(masked) == len(command)
+    assert masked.replace("\0", "") == "rm  xy $  e"
+    masked = mask_quoted("Write-Output 'it''s' a`>b", powershell=True)
+    assert masked.replace("\0", "") == "Write-Output  ab"

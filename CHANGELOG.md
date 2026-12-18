@@ -17,6 +17,12 @@ GitHub pre-releases.
   and so are a redirection attached to a word (`echo ok>new.md`) and a target opening with
   `-`. A descriptor number is a whole word (`rm report2>/dev/null` checks `report2`),
   `2>& 1` and `2>&-` name nothing, and in PowerShell `/dev/null` is an ordinary path.
+- **The guard reads a command's words as the shell does** (new `shell_words` module). A
+  quote opened inside a comment (`# don't`) or a here-document body no longer hides the
+  redirections after it, a line break ends a command, and the substitutions inside double
+  quotes are checked. Quoted text is never cut by a redirection found inside it, and
+  `2>&1>/dev/null` counts as read-only. A string comparison in `[[ … ]]` and a process
+  substitution (`> >(cat)`) are no longer taken for files.
 
 ## v1.0.0-alpha.5
 

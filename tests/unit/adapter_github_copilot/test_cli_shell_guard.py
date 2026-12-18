@@ -58,6 +58,11 @@ def _reason(rig: Rig, command: str, cwd: str) -> str | None:
         "Write-Output ok>>attached.md",
         "Write-Output ok > -log.txt",
         "Write-Output ok>-log.txt",
+        "Write-Output ok # don't redirect here\nWrite-Output changed >new.md",
+        "<# don't #> Write-Output changed >new.md",
+        "$t = @'\ndon't\n'@\nWrite-Output changed > new.md",
+        "Write-Output 'it''s' >new.md",
+        'Write-Output "a`"b" >new.md',
     ],
 )
 def test_a_relative_workspace_path_from_inside_the_workspace_is_denied(
@@ -83,6 +88,8 @@ def test_a_relative_workspace_path_from_inside_the_workspace_is_denied(
         "git log --format='%h > %s' -3",
         "git log --format='%h>%s' -3",
         "npm --prefix ..\\front test -- --watch=false 2>& 1",
+        "Write-Output ok # not > here.md",
+        "<# a > b.md #> Write-Output ok",
     ],
 )
 def test_commands_naming_no_workspace_path_still_pass_from_inside_the_workspace(
