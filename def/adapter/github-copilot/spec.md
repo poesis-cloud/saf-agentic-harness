@@ -666,7 +666,9 @@ from the installation.
   root: portfolio                              # the workspace root: a top-level node slug of the framework's workspace layout
   ```
 
-  Both properties are required and no other property is allowed. The workspace
+  Both properties are required. The optional `codeRepositories` attaches code repositories
+  (core spec, Terminology: attached code repository): the launcher skips its block, and the
+  core validates the whole marker when it initializes. No other property is allowed. The workspace
   (`FRAMEWORK_WORKSPACE_DIR`) is that Git top-level. The framework root (`FRAMEWORK_DIR`) is
   the registered root of the plugin `framework` names. A `root` that is not a top-level node
   slug of the framework's `conf/workspace.conf.yaml` is a configuration error, and fails

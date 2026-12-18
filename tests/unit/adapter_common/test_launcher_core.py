@@ -106,6 +106,33 @@ def test_an_off_contract_marker_is_refused_like_the_contract_refuses_it(
     assert contract_validator().validate_instance(MARKER_CONTRACT, instance)
 
 
+@pytest.mark.parametrize(
+    "repositories",
+    [
+        "codeRepositories:\n  - slug: frontend\n    path: ../frontend\n    governed: false\n"
+        "    writers: [frontend-developer]\n",
+        "codeRepositories:\n- slug: frontend\n  path: ../frontend\n  governed: false\n"
+        "  writers:\n  - frontend-developer\n",
+    ],
+    ids=["indented-sequence", "flush-sequence"],
+)
+def test_attached_code_repositories_are_left_to_the_core(repositories: str) -> None:
+    """The launcher reads the two slugs only; the core validates `codeRepositories`."""
+    import yaml
+
+    text = f"framework: poesis-saf\n{repositories}root: portfolio\n"
+
+    assert core.parse_marker(text) == {"framework": "poesis-saf", "root": "portfolio"}
+    assert not contract_validator().validate_instance(MARKER_CONTRACT, yaml.safe_load(text))
+
+
+def test_an_indented_line_outside_the_code_repositories_block_is_refused() -> None:
+    with pytest.raises(ValueError, match="line 2"):
+        core.parse_marker("framework: poesis-saf\n  extra: x\nroot: portfolio\n")
+    with pytest.raises(ValueError, match="line 4"):
+        core.parse_marker("framework: a\nroot: b\nextra:\n  - c\n")
+
+
 def test_a_duplicated_or_malformed_line_is_refused() -> None:
     with pytest.raises(ValueError, match="twice"):
         core.parse_marker("framework: a\nframework: b\nroot: c\n")

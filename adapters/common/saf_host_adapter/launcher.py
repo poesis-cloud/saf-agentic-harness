@@ -209,12 +209,26 @@ def find_marker_file(folder: Path) -> Path | None:
     return None
 
 
+# Marker properties the core reads and validates, never the launcher: their lines are skipped.
+_CORE_MARKER_PROPERTIES = frozenset({"codeRepositories"})
+
+
 def parse_marker(text: str) -> dict[str, str]:
-    """Read the marker's two slug properties (contracts/conf/workspace-marker.schema.json)."""
+    """Read the marker's two slug properties (contracts/conf/workspace-marker.schema.json).
+
+    `codeRepositories` (core spec, Terminology: attached code repository) is the core's: the
+    launcher skips its block, indented or `- ` lines, and the core validates the whole
+    marker at initialization. Any other indented line is refused.
+    """
     values: dict[str, str] = {}
+    in_core_block = False
     for number, raw in enumerate(text.splitlines(), 1):
         stripped = raw.strip()
         if not stripped or stripped.startswith("#") or stripped == "---":
+            continue
+        if raw[0] in " \t-":
+            if not in_core_block:
+                raise ValueError(f"line {number} is not 'key: value'")
             continue
         line = stripped.split(" #", 1)[0].strip()
         key, separator, value = line.partition(":")
@@ -226,9 +240,12 @@ def parse_marker(text: str) -> dict[str, str]:
         if key in values:
             raise ValueError(f"'{key}' is declared twice")
         values[key] = value
-    unknown = sorted(set(values) - {"framework", "root"})
+        in_core_block = key in _CORE_MARKER_PROPERTIES
+    unknown = sorted(set(values) - {"framework", "root"} - _CORE_MARKER_PROPERTIES)
     if unknown:
         raise ValueError(f"unknown properties: {', '.join(unknown)}")
+    for key in _CORE_MARKER_PROPERTIES:
+        values.pop(key, None)
     for key in ("framework", "root"):
         if key not in values:
             raise ValueError(f"'{key}' is required")
