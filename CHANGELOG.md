@@ -6,7 +6,7 @@ GitHub pre-releases.
 
 ## Unreleased
 
-### Fixes
+### Shell guard (#70)
 
 - **The I9 shell guard no longer reads a redirection as a workspace path.** Run from the
   workspace, `2>&1` after `--` and `2>/dev/null` were taken for workspace paths, so a command
