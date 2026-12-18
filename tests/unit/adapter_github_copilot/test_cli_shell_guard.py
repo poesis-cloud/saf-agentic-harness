@@ -55,6 +55,7 @@ def _reason(rig: Rig, command: str, cwd: str) -> str | None:
         "Remove-Item -- 7>$null",  # review of #72: no stream 7, so the path `7`
         "Remove-Item -- 2>&11",  # `2>&1`, then the path `1`
         "Remove-Item -- \u201c 2>&1 \u201d",  # a typographic quote is a quote in PowerShell
+        "cmd /c --% echo -- 2>$null",  # review of #72: after `--%`, cmd writes the file `$null`
     ],
 )
 def test_a_relative_workspace_path_from_inside_the_workspace_is_denied(

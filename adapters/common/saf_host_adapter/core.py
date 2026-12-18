@@ -195,14 +195,17 @@ _HARMLESS_REDIRECTION = {
     False: re.compile(r"[0-9]?>&(?:[0-9]|-)|(?:[0-9]|&)?>>?/dev/null"),
     True: re.compile(r"(?:[1-6]|\*)>&1|(?:[1-6]|\*)?>>?\$null", re.IGNORECASE),
 }
-# What makes a word's bounds unsure to `str.split()`: a quote, an escape, a parameter
-# expansion or a here-document (`rm -- " 2>&1 "`, `rm -- ${x:- 2>&1 }`), or a blank the shell
-# does not split on (`\u00a0`, `\r`). Then no redirection is dropped: the command is read as
-# before.
-_UNSURE_WORDS = {
-    False: re.compile(r"['\"\\]|\$\{|<<|[^\S \t\n]"),
-    True: re.compile(r"['\"`\u2018\u2019\u201c\u201d]|\$\{|[^\S \t\n]"),
+# The rest of a command whose words the shell splits exactly where `str.split()` does: plain
+# words and simple control operators, between spaces, tabs or newlines. No quote, escape,
+# expansion (`~` included), glob, group, substitution, redirection, here-document, extglob
+# (`@( … )`) or PowerShell stop-parsing token (`--%`): any of them can make `2>&1` text
+# (`rm -- " 2>&1 "`), and the command is then read wholly as before. In PowerShell, `\` is a
+# path separator, and `@` and `,` build arrays.
+_PLAIN_WORDS = {
+    False: re.compile(r"[\w./:=+,@|&;\s-]*", re.ASCII),
+    True: re.compile(r"[\w./:=+|&;\\\s-]*", re.ASCII),
 }
+_SHELL_BLANKS = re.compile(r"[^\S \t\n]")  # `str.split()` splits on these, a shell does not
 
 # The deny reason is the ONLY preToolUse field the runtime shows the agent, so it carries the
 # harness's answer; these prefixes tell a result from a refusal of the request itself.
@@ -1103,13 +1106,17 @@ class Adapter:
         it has a separator or a leading `.`, when it exists, or when it follows `--`. A git
         `<rev>:<path>` object name counts as a path from the repository root: the workspace
         when `cwd` is inside it. A whole-word redirection that merges, closes or discards
-        output (`2>&1`, `2>/dev/null`, `2>$null` in PowerShell) is no token, unless a quote, an
-        escape, an expansion, a here-document or an unusual blank makes the words unsure.
+        output (`2>&1`, `2>/dev/null`, `2>$null` in PowerShell) is no token, in a command whose
+        other words are plain (`_PLAIN_WORDS`).
         """
         pathspecs_only = False
         windows = self._invocation.windows
-        harmless = None if _UNSURE_WORDS[windows].search(command) else _HARMLESS_REDIRECTION[windows]
-        for token in command.split():
+        tokens = command.split()
+        harmless = _HARMLESS_REDIRECTION[windows]
+        rest = " ".join(token for token in tokens if not harmless.fullmatch(token))
+        if _SHELL_BLANKS.search(command) or not _PLAIN_WORDS[windows].fullmatch(rest):
+            harmless = None  # the words are unsure: every token is read
+        for token in tokens:
             if harmless is not None and harmless.fullmatch(token):
                 continue
             candidate = token.strip(_TOKEN_TRIM)
