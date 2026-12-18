@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -995,6 +996,7 @@ def test_a_digit_ending_a_file_name_is_no_descriptor(tmp_path: Path, binding) ->
     assert rig.fire(_shell_in(workspace, "rm scratch2>/dev/null")) is None
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows forbids `>` in a file name")
 def test_a_quoted_name_is_never_cut_by_a_redirection_inside_it(tmp_path: Path, binding) -> None:
     """Second review of #71: `rm 'report>&1;backup'` deletes the file of that name, so the
     `>&1` inside the quotes is text, not merged output to discard."""
