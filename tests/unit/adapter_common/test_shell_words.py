@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from saf_host_adapter.shell_words import Word, mask_quoted, shell_words
+from saf_host_adapter.shell_words import Word, mask_quoted, shell_words, unquote
 
 
 def _texts(command: str, powershell: bool = False) -> list[str | None]:
@@ -158,3 +158,21 @@ def test_powershell_separators_are_words_and_its_arithmetic_is_no_bash_arithmeti
     assert _texts("Remove-Item report;Write-Output x", powershell=True) == [
         "Remove-Item", "report", ";", "Write-Output", "x"]
     assert _redirections("Write-Output $((1) > 2)", powershell=True) == [">"]
+
+
+@pytest.mark.parametrize(
+    "word, removed",
+    [('"1>"', "1>"), ("'a b'", "a b"), ("quarterly\\ report", "quarterly report"),
+     ("$'it\\'s'", "it's"), ('"a\\"b"', 'a"b'), ('"a\\b"', "a\\b"), ("E'O'F", "EOF")],
+)
+def test_quote_removal_is_the_shells(word: str, removed: str) -> None:
+    """Fourth review of #71: `>&"1>"` writes the file `1>`; trimming quote and operator
+    characters made it `1`, a descriptor."""
+    assert unquote(word) == removed
+
+
+def test_powershell_quote_removal() -> None:
+    assert unquote("'it''s'", powershell=True) == "it's"
+    assert unquote('"a`"b"', powershell=True) == 'a"b'
+    assert unquote('"say ""hi"""', powershell=True) == 'say "hi"'
+    assert unquote("a\\b", powershell=True) == "a\\b"

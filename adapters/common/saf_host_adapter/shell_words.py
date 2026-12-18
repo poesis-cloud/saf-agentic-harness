@@ -334,6 +334,32 @@ def _unquote(word: str) -> str:
     return "".join(out)
 
 
+def unquote(word: str, powershell: bool = False) -> str:
+    """`word` after the shell's quote removal: what a command receives, or what a
+    redirection opens (`>&"1>"` writes the file `1>`; `>&"1"` merges into descriptor 1)."""
+    if not powershell:
+        return _unquote(word)
+    out, index, quote = [], 0, ""
+    while index < len(word):
+        char = word[index]
+        if char == "`" and quote != "'" and index + 1 < len(word):
+            out.append(word[index + 1])
+            index += 2
+            continue
+        if quote and char == quote:
+            if word.startswith(quote * 2, index):  # `''` or `""`: the quote itself
+                out.append(quote)
+                index += 2
+                continue
+            quote = ""
+        elif not quote and char in "'\"":
+            quote = char
+        else:
+            out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def shell_words(command: str, powershell: bool = False) -> list[Word | None]:
     """The words of `command` in order, comments left out, with `None` for each line break
     outside quotes. See the module docstring for what is followed."""
@@ -371,4 +397,4 @@ def mask_quoted(command: str, powershell: bool = False) -> str:
     return "".join(masked)
 
 
-__all__ = ["Word", "mask_quoted", "shell_words"]
+__all__ = ["Word", "mask_quoted", "shell_words", "unquote"]

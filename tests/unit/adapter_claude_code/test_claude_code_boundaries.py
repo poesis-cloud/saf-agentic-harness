@@ -902,6 +902,8 @@ def _shell_from_the_workspace(command: str) -> dict:
         "echo $((2 > 1))",
         "(( 2 > 1 )) && echo later",
         "for ((i=0; i>3; i++)); do :; done",
+        'echo ok >&"1"',
+        'echo ok >"/dev/null"',
     ],
 )
 def test_a_discarded_or_merged_output_names_no_workspace_path(rig: Rig, command: str) -> None:
@@ -945,6 +947,8 @@ def test_a_discarded_or_merged_output_names_no_workspace_path(rig: Rig, command:
         "echo $(( $(echo 1 > new.md) + 1 ))",
         "cat <<\"E'OF\"\nbody\nE'OF\necho changed >new.md",
         "cat <<$'EOF'\nbody\nEOF\necho changed >new.md",
+        'echo ok >&"1>"',
+        "echo ok >'2>'",
     ],
 )
 def test_a_redirection_into_the_workspace_is_denied(rig: Rig, command: str) -> None:
@@ -1009,6 +1013,20 @@ def test_a_quoted_name_is_never_cut_by_an_operator_inside_it(
     `;` a control operator."""
     rig, workspace = _rig_over(tmp_path, binding, (name,))
     assert f"'{name}'" in _deny_reason(rig.fire(_shell_in(workspace, f"rm '{name}'")))
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["rm 'quarterly report'>/dev/null", "rm 'quarterly report'", "rm quarterly\\ report",
+     'rm "quarterly report" 2>&1'],
+)
+def test_a_quoted_operand_counts_whole(tmp_path: Path, binding, command: str) -> None:
+    """Fourth review of #71: a quoted name with a blank is one operand. Its parts,
+    `quarterly` and `report`, name nothing; the file `quarterly report` does."""
+    rig, workspace = _rig_over(tmp_path, binding, ("quarterly report",))
+    assert "'quarterly report'" in _deny_reason(rig.fire(_shell_in(workspace, command)))
+    if "\\" not in command:  # a part ending in `\` reads as a path, as it did on main
+        assert rig.fire(_shell_in(workspace, command.replace("quarterly", "yearly"))) is None
 
 
 def test_a_control_operator_ends_the_operand_before_it(tmp_path: Path, binding) -> None:

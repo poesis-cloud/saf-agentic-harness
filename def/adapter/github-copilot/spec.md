@@ -396,7 +396,9 @@ own permission flow still applies to what the harness lets through.
      `2>>x`, `&>x`, attached as in `ok>x`, or the token after a lone `>`) is always a path
      reference, a bare new name or a name opening with `-` included.
    - The guard reads the words as the shell does. Quoted or escaped text holds no operator
-     (`rm 'report>&1;backup'` names one file). A comment (`#` opening a word, PowerShell
+     (`rm 'report>&1;backup'` names one file). A redirection target is classified after
+     quote removal (`>&"1>"` writes the file `1>`), and a quoted operand also counts whole
+     (`rm 'quarterly report'`), besides each of its parts. A comment (`#` opening a word, PowerShell
      `<# … #>`) holds no word, and a quote inside it opens nothing. An unquoted line break
      ends a command, and a control operator (`;`, `&&`, `||`, `|`, `&`) is a word of its own,
      so `rm report;echo` names `report`. A here-document body (`<<'EOF'`, its delimiter read

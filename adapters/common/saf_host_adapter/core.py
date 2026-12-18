@@ -40,7 +40,7 @@ from .payload import HookInput, MalformedPayloadError, ToolCall, sanitize_identi
 from .reports import ContextRenderer, describe_report, read_status
 from .runner import CommandRunner, HarnessCommandError
 from .shell_reads import is_read_only
-from .shell_words import shell_words
+from .shell_words import shell_words, unquote
 from .tracker import (
     STEP_ORIGIN,
     TURN_ORIGIN,
@@ -200,6 +200,10 @@ _COMMAND_KEYWORDS = frozenset(
     {"!", "{", "if", "then", "else", "elif", "do", "while", "until", "time"}
 )
 _DESCRIPTOR_WORD = re.compile(r"[0-9]+")
+
+
+# What may enclose a word without being part of it: a subshell's or substitution's parens.
+_ENCLOSING = "()`"
 
 
 def _discards(operator: str, target: str, powershell: bool) -> bool:
@@ -1150,26 +1154,28 @@ class Adapter:
                 if in_test and text[:cut] == ">":
                     text = text[cut:]  # `[[ z > a ]]`, `[[ z>a ]]`: a string comparison
                 else:
-                    target = text[cut:].strip(_TOKEN_TRIM)
-                    if not target:
+                    if not text[cut:].strip(_ENCLOSING):
                         pending = text[:cut]
                         continue
                     pending = None
-                    if not _discards(text[:cut], target, powershell) and (
-                        self._names_redirection_target(target, cwd)
-                    ):
+                    target = self._redirection_target(text[:cut], text[cut:], cwd)
+                    if target is not None:
                         return target
                     continue
-            candidate = text.strip(_TOKEN_TRIM)
-            if pending is not None and candidate:
+            if pending is not None and text.strip(_ENCLOSING):
                 operator_text, pending = pending, None
                 if powershell or not text.startswith((">(", "<(")):
-                    if not _discards(operator_text, candidate, powershell) and (
-                        self._names_redirection_target(candidate, cwd)
-                    ):
-                        return candidate
+                    target = self._redirection_target(operator_text, text, cwd)
+                    if target is not None:
+                        return target
                     continue
             pending = None
+            # A quoted or escaped name is one operand (`rm 'quarterly report'`): it counts
+            # whole, after quote removal, besides each part of it.
+            quoted = any(mark in text for mark in ("'", '"', "`" if powershell else "\\"))
+            whole = unquote(text.strip(_ENCLOSING), powershell) if quoted else ""
+            if whole and self._names_operand(whole, cwd):
+                return whole
             # A quoted word may hold several (`sh -c "rm workspace/x"`): each counts.
             for part in text.split():
                 candidate = part.strip(_TOKEN_TRIM)
@@ -1183,6 +1189,26 @@ class Adapter:
                 if self._names_guarded_path(candidate, cwd, pathspecs_only):
                     return candidate
         return None
+
+    def _redirection_target(self, operator: str, written: str, cwd: str | None) -> str | None:
+        """The target of a redirection as the shell opens it, after quote removal
+        (`>&"1>"` writes `1>`), when it names a guarded path; None when it names none or
+        writes no file (`2>&1`, `>/dev/null`)."""
+        powershell = self._invocation.windows
+        target = unquote(written.strip(_ENCLOSING), powershell)
+        if not target or _discards(operator, target, powershell):
+            return None
+        return target if self._names_redirection_target(target, cwd) else None
+
+    def _names_operand(self, operand: str, cwd: str | None) -> bool:
+        """A quoted operand taken whole: it names a guarded path by its text, or it is a file
+        or folder of the workspace (`rm 'quarterly report'`). Its parts are checked apart."""
+        if self._names_by_text(operand):
+            return True
+        if not cwd or operand[0] in "-$~" or "://" in operand:
+            return False
+        path = resolve_host_path(operand, cwd, self._workspace_dir)
+        return os.path.exists(str(path)) and is_within(operand, cwd, self._workspace_dir)
 
     def _names_redirection_target(self, target: str, cwd: str | None) -> bool:
         """A redirection's target is a file: a path, never an option or an object name."""
