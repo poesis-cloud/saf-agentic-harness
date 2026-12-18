@@ -42,7 +42,7 @@
           "path": {
             "type": "string",
             "minLength": 1,
-            "description": "Where the repository's clone lies, relative to the workspace's Git top-level, forward slashes (for example `../frontend`). It must resolve outside the workspace, to the top-level of a Git repository that is not the workspace's."
+            "description": "Where the repository's clone lies, relative to the workspace's Git top-level, forward slashes (for example `../frontend`). It must resolve outside the workspace (checked at load), to the top-level of a Git repository that is not the workspace's (checked at write time: core spec, function 8, invariant 9)."
           },
           "governed": {
             "const": false,

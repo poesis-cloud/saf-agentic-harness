@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from checking_fixtures import (
     INSTANCE_ID,
@@ -16,7 +19,7 @@ from checking_fixtures import (
     run_git,
     write_artifact,
 )
-from config import AccessControlList, WorkspaceLayout
+from config import AccessControlList, CodeRepository, WorkspaceLayout, WorkspaceMarker
 from errors import SystemFailureError
 from services.checking import AuthorizationReport, StepAuthorizationChecker
 from stores.artifact_store import ArtifactStore
@@ -747,6 +750,155 @@ class TestStepAuthorizationChecker:
 
         assert isinstance(report, AuthorizationReport)
         assert report.context.function == "check-step-authorization"
+
+
+@pytest.fixture()
+def code_clone(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """An attached code repository's clone, outside the workspace: `git init` only."""
+    clone = tmp_path_factory.mktemp("frontend")
+    subprocess.run(("git", "init", "-q", str(clone)), check=True)
+    return clone
+
+
+def _code_checker(
+    log_store: SessionLogStore,
+    access_control_list: AccessControlList,
+    workspace_layout: WorkspaceLayout,
+    artifact_store: ArtifactStore,
+    clone: Path,
+    writers: frozenset[str] = frozenset({ACTOR}),
+) -> StepAuthorizationChecker:
+    marker = WorkspaceMarker(
+        log_store._workspace_dir,
+        (CodeRepository(slug="frontend", clone_dir=clone, writers=writers),),
+    )
+    return StepAuthorizationChecker(
+        log_store, access_control_list, workspace_layout, artifact_store, workspace_marker=marker
+    )
+
+
+class TestAttachedCodeRepository:
+    """Function 8, invariant 9: a write in an attached code repository, ungoverned."""
+
+    def _authorize(self, checker: StepAuthorizationChecker, target: Path, action: str = "create"):
+        return checker.check_step_authorization(
+            session_id=SESSION, parent_session_id=None, artifact_path=target, action=action
+        )
+
+    def test_a_writer_in_an_in_flight_step_is_allowed_naming_the_repository(
+        self, log_store, access_control_list, workspace_layout, artifact_store, workspace, code_clone
+    ) -> None:
+        """No resource, no privilege, no lock: the report names the repository, and the
+        decision is journaled like any other."""
+        _open_session(log_store)
+        checker = _code_checker(
+            log_store, access_control_list, workspace_layout, artifact_store, code_clone
+        )
+        target = code_clone / "src" / "maps" / "map.spec.ts"
+
+        report = self._authorize(checker, target)
+
+        assert report.outcome.status == "allowed"
+        assert report.authorization.to_dict() == {
+            "actor": ACTOR,
+            "artifactPath": target.as_posix(),
+            "action": "create",
+            "repository": "frontend",
+        }
+        assert list_contract_violations(report) == ()
+        assert read_entries(workspace, SESSION)[-1]["report"] == report.to_dict()
+        assert run_git(workspace, "for-each-ref", "refs/harness/locks") == ""
+
+    def test_two_step_instances_may_write_the_same_file(
+        self, log_store, access_control_list, workspace_layout, artifact_store, code_clone
+    ) -> None:
+        """No artifact lock in an attached repository: the team's branch owns that."""
+        _open_session(log_store, session_id="01jfirst", registered_at="2026-01-01T00:01:10Z")
+        _open_session(log_store, orchestrator="01jother")
+        checker = _code_checker(
+            log_store, access_control_list, workspace_layout, artifact_store, code_clone
+        )
+        target = code_clone / "src" / "map.ts"
+
+        for session_id in ("01jfirst", SESSION):
+            report = checker.check_step_authorization(
+                session_id=session_id, parent_session_id=None, artifact_path=target, action="update"
+            )
+            assert report.outcome.status == "allowed"
+
+    def test_an_agent_the_repository_does_not_name_is_denied(
+        self, log_store, access_control_list, workspace_layout, artifact_store, code_clone
+    ) -> None:
+        _open_session(log_store, "product-owner")
+        checker = _code_checker(
+            log_store, access_control_list, workspace_layout, artifact_store, code_clone
+        )
+
+        report = self._authorize(checker, code_clone / "src" / "map.ts")
+
+        assert report.outcome.status == "denied"
+        message = report.authorization.failure_message
+        assert "code repository 'frontend'" in message and "not one of its writers" in message
+        assert report.authorization.repository == "frontend"
+        assert report.authorization.resource is None
+        assert list_contract_violations(report) == ()
+
+    def test_a_writer_outside_an_in_flight_step_is_denied(
+        self, log_store, access_control_list, workspace_layout, artifact_store, code_clone
+    ) -> None:
+        """Invariant 7 holds in an attached repository too."""
+        _open_session(log_store, with_step=False)
+        checker = _code_checker(
+            log_store, access_control_list, workspace_layout, artifact_store, code_clone
+        )
+
+        report = self._authorize(checker, code_clone / "src" / "map.ts")
+
+        assert report.outcome.status == "denied"
+        assert "no step in flight" in report.authorization.failure_message
+
+    def test_the_git_directory_and_a_missing_clone_are_denied(
+        self, log_store, access_control_list, workspace_layout, artifact_store, code_clone
+    ) -> None:
+        _open_session(log_store)
+        checker = _code_checker(
+            log_store, access_control_list, workspace_layout, artifact_store, code_clone
+        )
+
+        into_git = self._authorize(checker, code_clone / ".git" / "hooks" / "pre-commit")
+        subprocess.run(("rm", "-rf", str(code_clone / ".git")), check=True)
+        no_clone = self._authorize(checker, code_clone / "src" / "map.ts")
+
+        assert "'.git' directory" in into_git.authorization.failure_message
+        assert "no clone" in no_clone.authorization.failure_message
+
+    def test_a_path_outside_the_workspace_and_every_repository_stays_unresolvable(
+        self, log_store, access_control_list, workspace_layout, artifact_store, code_clone
+    ) -> None:
+        _open_session(log_store)
+        checker = _code_checker(
+            log_store, access_control_list, workspace_layout, artifact_store, code_clone
+        )
+
+        report = self._authorize(checker, code_clone.parent / "elsewhere" / "notes.md")
+
+        assert report.outcome.status == "denied"
+        assert "unresolvable resource" in report.authorization.failure_message
+        assert report.authorization.repository is None
+
+    def test_an_artifact_write_is_decided_as_before(
+        self, log_store, access_control_list, workspace_layout, artifact_store, code_clone
+    ) -> None:
+        """Attaching a repository changes nothing for a workspace path."""
+        _open_session(log_store)
+        checker = _code_checker(
+            log_store, access_control_list, workspace_layout, artifact_store, code_clone
+        )
+
+        report = self._authorize(checker, Path(ARTIFACT_REF))
+
+        assert report.authorization.to_dict()["resource"] == ARTIFACT_KIND
+        assert "repository" not in report.authorization.to_dict()
 
 
 def _authorize(

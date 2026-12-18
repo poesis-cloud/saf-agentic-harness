@@ -4,6 +4,26 @@ All notable changes to this project are documented here. Versions follow
 [SemVer](https://semver.org/); pre-release tags (`-alpha`, `-beta`, `-rc`) are published as
 GitHub pre-releases.
 
+## Unreleased
+
+### Features
+
+- **Attached code repositories, ungoverned.** A team attaches the code repositories its
+  workspace works on in the workspace marker (`.saf/workspace.yaml`, `codeRepositories`: slug,
+  clone path relative to the workspace's Git top-level, `governed: false`, the framework agents
+  that may write it). Function 8 admits a write whose real path lies in such a clone only from
+  a worker session of an in-flight step and only for a listed writer, never under `.git` or
+  through a link that leaves the clone or enters the workspace; it claims no lock, and the
+  decision is journaled with the repository's slug (`authorization.repository`). Function 9
+  leaves those paths out of the set: the harness neither validates, commits nor reverts them.
+  Every other path outside the workspace stays denied. On GitHub Copilot, a `create` allowed
+  in a code repository gets its missing parent folders like a workspace one. Claude Code
+  still writes outside the session's folder only in a folder it was given (`--add-dir`, or
+  `permissions.additionalDirectories`).
+- The marker is now read from `HEAD` and validated against its contract by the core at
+  initialization: a marker with a property its contract does not declare fails every call.
+  A clone missing from its path does not: the write there is denied, nothing else.
+
 ## v1.0.0-alpha.5
 
 ### Known issue

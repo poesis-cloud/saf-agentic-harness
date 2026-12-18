@@ -121,6 +121,54 @@ def test_no_folder_is_created_outside_the_workspace(tmp_path, binding) -> None:
     assert not (tmp_path / "elsewhere").exists()
 
 
+def _allowed_in_code_repository(target: Path) -> dict[str, Any]:
+    return build_report(
+        "check-step-authorization",
+        "allowed",
+        authorization={
+            "actor": "software-engineer",
+            "artifactPath": target.as_posix(),
+            "action": "create",
+            "repository": "frontend",
+        },
+    )
+
+
+def test_a_create_allowed_in_a_code_repository_gets_its_missing_folders(
+    tmp_path, binding
+) -> None:
+    """Core spec, function 8, invariant 9: the harness allowed this target outside the
+    workspace in an attached code repository, so its folders are created below the
+    nearest existing one — folders only."""
+    rig, workspace = _rig(tmp_path, binding)
+    clone = tmp_path / "frontend"
+    clone.mkdir()
+    target = clone / "src" / "maps" / "map.spec.ts"
+    rig.runner.script["check-step-authorization"] = _allowed_in_code_repository(target)
+
+    assert rig.fire("preToolUse", _pre(workspace, _create(target))) is None
+
+    (inquiry,) = rig.runner.inquiries("check-step-authorization")
+    assert inquiry["artifactPath"] == target.as_posix()
+    assert target.parent.is_dir()
+    assert not target.exists()
+    assert sorted(path.name for path in clone.rglob("*")) == ["maps", "src"]
+
+
+def test_a_create_allowed_outside_the_workspace_naming_no_repository_gets_no_folder(
+    tmp_path, binding
+) -> None:
+    """Only an allow that names an attached code repository reaches outside."""
+    rig, workspace = _rig(tmp_path, binding)
+    target = tmp_path / "frontend" / "src" / "map.ts"
+    report = _allowed_in_code_repository(target)
+    del report["authorization"]["repository"]
+    rig.runner.script["check-step-authorization"] = report
+
+    assert rig.fire("preToolUse", _pre(workspace, _create(target))) is None
+    assert not (tmp_path / "frontend").exists()
+
+
 @pytest.mark.parametrize(
     "call",
     [

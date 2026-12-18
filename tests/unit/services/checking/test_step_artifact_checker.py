@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from checking_fixtures import (
     INSTANCE_ID,
@@ -13,6 +16,7 @@ from checking_fixtures import (
     run_git,
     write_artifact,
 )
+from config import CodeRepository, WorkspaceMarker
 from errors import SystemFailureError
 from services.checking import ArtifactCheckReport, StepArtifactChecker
 from stores.artifact_store import ArtifactStore
@@ -67,6 +71,85 @@ def _open_session(log_store: SessionLogStore, *, step_ref: bool = True) -> None:
 def _count_commits(workspace: Path) -> int:
     """Count the commits reachable from `HEAD` — the workspace state's advance."""
     return int(run_git(workspace, "rev-list", "--count", "HEAD"))
+
+
+@pytest.fixture()
+def code_clone(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """An attached code repository's clone, outside the workspace: `git init` only."""
+    clone = tmp_path_factory.mktemp("frontend")
+    subprocess.run(("git", "init", "-q", str(clone)), check=True)
+    return clone
+
+
+def _code_checker(
+    log_store: SessionLogStore, artifact_store: ArtifactStore, clone: Path
+) -> StepArtifactChecker:
+    marker = WorkspaceMarker(
+        log_store._workspace_dir,
+        (CodeRepository(slug="frontend", clone_dir=clone, writers=frozenset({ACTOR})),),
+    )
+    return StepArtifactChecker(log_store, artifact_store, workspace_marker=marker)
+
+
+class TestAttachedCodeRepositoryPaths:
+    """Function 9, invariant 6: a code repository path is no artifact — left out."""
+
+    def test_a_set_of_only_code_paths_is_valid_and_commits_nothing(
+        self, log_store, artifact_store, workspace, code_clone
+    ) -> None:
+        _open_session(log_store)
+        written = code_clone / "src" / "map.ts"
+        written.parent.mkdir(parents=True)
+        written.write_text("export const map = 1;\n", encoding="utf-8")
+        tip_before = run_git(workspace, "rev-parse", STEP_REF)
+
+        report = _code_checker(log_store, artifact_store, code_clone).check_step_artifact(
+            session_id=SESSION, parent_session_id=None, artifact_paths=(written,)
+        )
+
+        assert report.outcome.status == "valid"
+        assert report.commit is None
+        rendered = report.to_dict()
+        assert (rendered["commitId"], rendered["committedPaths"]) == (None, [])
+        assert run_git(workspace, "rev-parse", STEP_REF) == tip_before
+        assert written.read_text(encoding="utf-8") == "export const map = 1;\n"
+        assert list_contract_violations(report) == ()
+        assert read_entries(workspace, SESSION)[-1]["report"] == rendered
+
+    def test_code_paths_are_left_out_of_a_mixed_set(
+        self, log_store, artifact_store, workspace, code_clone
+    ) -> None:
+        """The artifacts of the set are committed as before; the code file is neither
+        committed nor reverted."""
+        _open_session(log_store)
+        stage_artifact(workspace, ARTIFACT_REF, VALID)
+        written = code_clone / "map.ts"
+        written.write_text("x\n", encoding="utf-8")
+
+        report = _code_checker(log_store, artifact_store, code_clone).check_step_artifact(
+            session_id=SESSION, parent_session_id=None, artifact_paths=(Path(ARTIFACT_REF), written)
+        )
+
+        assert report.outcome.status == "valid"
+        assert report.commit is not None and report.commit.paths == (ARTIFACT_REF,)
+        assert written.read_text(encoding="utf-8") == "x\n"
+
+    def test_an_invalid_artifact_reverts_its_set_but_never_a_code_file(
+        self, log_store, artifact_store, workspace, code_clone
+    ) -> None:
+        _open_session(log_store)
+        stage_artifact(workspace, ARTIFACT_REF, INVALID)
+        written = code_clone / "map.ts"
+        written.write_text("x\n", encoding="utf-8")
+
+        report = _code_checker(log_store, artifact_store, code_clone).check_step_artifact(
+            session_id=SESSION, parent_session_id=None, artifact_paths=(Path(ARTIFACT_REF), written)
+        )
+
+        assert report.outcome.status == "reverted"
+        assert [check.artifact_path for check in report.artifact_checks] == [ARTIFACT_REF]
+        assert read_document(workspace, ARTIFACT_REF) is None
+        assert written.read_text(encoding="utf-8") == "x\n"
 
 
 class TestStepArtifactChecker:

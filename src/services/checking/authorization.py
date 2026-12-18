@@ -21,12 +21,15 @@ class Authorization:
     action: str
     resource: str | None = None
     failure_message: str | None = None
+    repository: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Render the contract `authorization` object with its camelCase keys.
 
-        The `allowed` branch forbids `failureMessage` and requires `resource`; a
-        deny whose cause is that no resource resolves renders none.
+        The `allowed` branch forbids `failureMessage` and requires `resource`, or
+        `repository` for a path in an attached code repository (invariant 9), which
+        resolves to no resource; a deny whose cause is that no resource resolves
+        renders none.
         """
         rendered: dict[str, Any] = {
             "actor": self.actor,
@@ -37,6 +40,8 @@ class Authorization:
             rendered["resource"] = self.resource
         if self.failure_message is not None:
             rendered["failureMessage"] = self.failure_message
+        if self.repository is not None:
+            rendered["repository"] = self.repository
         return rendered
 
 

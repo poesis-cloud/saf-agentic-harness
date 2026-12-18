@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, cast
 
-from config import AccessControlList, Privilege, WorkspaceLayout
+from config import AccessControlList, CodeRepository, Privilege, WorkspaceLayout, WorkspaceMarker
 from errors import ConfigurationError, StateError
 from services.checking.authorization import Authorization
 from services.checking.authorization_report import AuthorizationReport
@@ -51,12 +51,14 @@ class StepAuthorizationChecker(CheckingService):
         workspace_layout: WorkspaceLayout,
         artifact_store: ArtifactStore,
         clock: Clock | None = None,
+        workspace_marker: WorkspaceMarker | None = None,
     ) -> None:
         """Create the checker over its log store, its grants, its layout, and Git."""
         super().__init__(session_log_store, clock)
         self._access_control_list = access_control_list
         self._workspace_layout = workspace_layout
         self._artifact_store = artifact_store
+        self._workspace_marker = workspace_marker
 
     def check_step_authorization(
         self,
@@ -92,9 +94,19 @@ class StepAuthorizationChecker(CheckingService):
         artifact_path: Path = request["artifact_path"]
         action: str = request["action"]
         actor = self._find_registered_actor(log)
-        resource, failure_message = self._decide_authorization(
-            actor, artifact_path, action, log
+        repository = (
+            None
+            if self._workspace_marker is None
+            else self._workspace_marker.locate(_strip_fragment(artifact_path))
         )
+        if repository is not None:
+            resource, failure_message = None, self._decide_code_write(
+                repository, actor, _strip_fragment(artifact_path), log
+            )
+        else:
+            resource, failure_message = self._decide_authorization(
+                actor, artifact_path, action, log
+            )
         report = AuthorizationReport(
             context=self._build_context(
                 _FUNCTION, session_id, parent_session_id, workflow_instance_id
@@ -108,10 +120,39 @@ class StepAuthorizationChecker(CheckingService):
                 action=action,
                 resource=resource,
                 failure_message=failure_message,
+                repository=None if repository is None else repository.slug,
             ),
         )
         self._journal_report(session_id, report)
         return report
+
+    def _decide_code_write(
+        self, repository: CodeRepository, actor: str, target: Path, log: Log
+    ) -> str | None:
+        """Decide a write into an attached code repository: the denial cause, if any.
+
+        Spec (function 8, invariant 9): decided by this invariant alone — no
+        resource, no privilege, no artifact lock, no staging-baseline check. The
+        clone must exist and hold the real path, outside its `.git` and the
+        workspace; the actor must be one of the repository's `writers`; and the
+        write must come from the worker session of an in-flight step (invariant 7).
+        """
+        failure = self._workspace_marker.find_containment_failure(repository, target)  # type: ignore[union-attr]
+        if failure is not None:
+            return failure
+        if actor not in repository.writers:
+            return (
+                f"code repository '{repository.slug}': agent '{actor}' is not one of its "
+                f"writers ({', '.join(sorted(repository.writers))})"
+            )
+        if self._find_in_flight_step_ref(log) is None:
+            return (
+                f"no step in flight: session '{log.session_id}' is not the worker "
+                f"session of an in-flight step instance with its own step ref, so "
+                f"it may not write '{target.as_posix()}' in code repository "
+                f"'{repository.slug}'"
+            )
+        return None
 
     def _build_report(
         self,

@@ -1507,6 +1507,9 @@ Residual cleanup is C6's detect-and-remediate plane.
    - A path under the clone's `.git`, or whose real path — of the target, or of its nearest
      existing parent for a new file — leaves the clone's real top-level or enters the
      workspace (a symbolic link on the way, `..`), is denied.
+   - A write is denied while no clone lies at the repository's `path` as the top-level of a
+     Git repository: the clone is checked at write time, not at initialization, so that a
+     member who has not cloned one repository still works in the workspace and the others.
    - An admitted write claims no artifact lock and is subject to no staging-baseline check:
      the harness neither commits nor reverts it (function 9, invariant 6), and two step
      instances may write the same file there. Its `allowed` report names the repository
@@ -2543,10 +2546,10 @@ beside the `ConfigLoader` that builds it):
 
 The workspace marker is the team's, not the framework's: it lies in the workspace, committed
 and reviewed with it. The harness reads it from `HEAD` at initialization and validates it fail
-fast like any other source: each code repository's slug is unique, differs from the marker's
-`root` and from `logs`, and its clone exists at its `path`, outside the workspace, as the
-top-level of a Git repository other than the workspace's; every `writers` entry names an agent
-of the framework.
+fast like any other source: each code repository's slug is unique and differs from the
+marker's `root` and from `logs`; its `path` is relative, and the folder it names is neither the
+workspace nor inside it nor around it; every `writers` entry names an agent of the framework.
+Whether a clone lies there is checked at write time (function 8, invariant 9).
 
 The framework's **layout is environment, not file configuration**: the framework declares WHERE
 its pieces live via environment variables, loaded from a `.env` file at the framework root

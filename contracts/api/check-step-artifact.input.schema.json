@@ -13,7 +13,7 @@
       "items": {
         "$ref": "gsmarc://saf/contracts/artifact/v1#/$defs/artifactPath"
       },
-      "description": "Every artifact path the just-landed write staged — the whole set of one tool call, validated and committed (or discarded) atomically as one unit. A single-path write is a set of one."
+      "description": "Every artifact path the just-landed write staged — the whole set of one tool call, validated and committed (or discarded) atomically as one unit. A single-path write is a set of one. An absolute path in an attached code repository is left out of the set (function 9, invariant 6)."
     }
   },
   "unevaluatedProperties": false,

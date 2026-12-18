@@ -311,8 +311,7 @@ own permission flow still applies to what the harness lets through.
    → deny with the failing conditions.
 4. **H3:** extract `(path, action)` targets. A target outside the workspace is passed as its
    absolute path: `check-step-authorization` admits it only in an attached code repository
-   (core spec, function 8, invariant 9). The missing-folder adaptation stays inside the
-   workspace.
+   (core spec, function 8, invariant 9); its missing folders are created as below.
    - `create`/`edit` → `path`.
    - `str_replace_editor` → `path`, with the action refined by `command`; `view` is read-only.
    - `apply_patch` → the `*** Add/Update/Delete File:` and `*** Move to:` headers.
@@ -335,11 +334,14 @@ own permission flow still applies to what the harness lets through.
    tool every model gets creates one, so an actor would fall back to a shell `mkdir`, which
    I9 denies. When the WHOLE firing is allowed, the hook creates the missing parent folders
    of each `create`/`str_replace_editor create` target the harness answered `allowed`,
-   resolved against `cwd`, only inside the workspace and only for a path of the local OS
-   flavor. Containment is enforced on the real filesystem, not only lexically: creation
-   starts at the workspace's real path and goes one folder at a time, and any component that
+   resolved against `cwd`, only for a path of the local OS flavor, and only inside the
+   workspace or in an attached code repository — a target outside the workspace whose
+   `allowed` report names its repository (`authorization.repository`). Containment is
+   enforced on the real filesystem, not only lexically: creation starts at the workspace's
+   real path — for a code repository, at the real path of the target's nearest existing
+   folder, which function 8 checked — and goes one folder at a time, and any component that
    is a symlink, a junction or not a folder refuses it (a link could carry `mkdir` outside the
-   workspace). It writes folders only: no content, no commit (git does not track empty folders),
+   workspace or the clone). It writes folders only: no content, no commit (git does not track empty folders),
    and the write itself still goes through the tool, H5 and the core. Patch targets are
    skipped (`*** Add File:` creates its own). A folder that cannot be created is a hook
    diagnostic; the tool then fails as it would have.
@@ -775,7 +777,7 @@ committed.
 | H4 result channel | The harness answer reaches the agent as a hook DENIAL of its shell call. On the standalone CLI (1.0.105) the model receives the tool result `Denied by preToolUse hook: <reason>`, the reason verbatim; the app's wrapper is not byte-verified. A model may read "denied" as failure and retry. | The reason starts with `SAFe agentic harness RESULT` and says it is the successful answer; the injected hint and the org's orchestrator prose say the same. A re-issued request is answered again (resolve functions do not advance on their own), so a retry costs a turn but changes nothing. |
 | H4 on hook timeout | A timed-out `preToolUse` fails open, so the agent's own line would run in its shell. | That line has no `--session-id` and the agent shell has no `FRAMEWORK_DIR`: the harness refuses it at its exit plane (`FRAMEWORK_DIR is unset`, exit 2) and nothing is journaled. |
 | `apply_patch` | Offered instead of `create`/`edit` to GPT-5.x models only (CLI 1.0.105); `toolArgs` is the raw patch string. | Bound as a patch tool: every header target is authorized; an unparseable patch → deny. |
-| Missing parent folders | `create` refuses a missing parent folder; `edit` needs an existing file. | Host adaptation at H3: the hook creates the folders of an allowed `create` target inside the workspace (folders only, no commit). |
+| Missing parent folders | `create` refuses a missing parent folder; `edit` needs an existing file. | Host adaptation at H3: the hook creates the folders of an allowed `create` target inside the workspace or in an attached code repository (folders only, no commit). |
 | `task` `mode: background` | The step returns before it ends, so H6 cannot evaluate it. | Denied in governed sessions. |
 | H6 enforcement | `postToolUse` can only inform, not undo, a returned step. | The `additionalContext` directive to re-resolve. Future: `subagentStop` `decision: block` + `reason` can force the subagent to continue. |
 | `exec` entries | Observed executing in the standalone CLI (1.0.105, plugin `hooks.json`); not yet observed in the app. | `--hook-style shell` renders `powershell`/`bash` strings with the same arguments. |

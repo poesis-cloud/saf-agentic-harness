@@ -54,6 +54,39 @@ class TestAuthorizationReport:
 
         assert list_contract_violations(report) == ()
 
+    def test_an_allow_in_a_code_repository_names_it_under_the_contract(self) -> None:
+        """Spec (function 8, invariant 9): the `allowed` branch takes `repository` in
+        place of `resource`, and a deny there names the repository too."""
+        for status, failure in (("allowed", None), ("denied", "not one of its writers")):
+            report = AuthorizationReport(
+                context=CONTEXT,
+                outcome=Outcome(status=status),
+                authorization=Authorization(
+                    actor="software-engineer",
+                    artifact_path="/work/frontend/src/map.ts",
+                    action="update",
+                    repository="frontend",
+                    failure_message=failure,
+                ),
+            )
+
+            assert list_contract_violations(report) == ()
+
+    def test_an_allow_naming_neither_a_resource_nor_a_repository_breaks_the_contract(
+        self,
+    ) -> None:
+        """Spec (function 8, invariants 2 and 9): every allow is about a resolved
+        resource or an attached code repository."""
+        report = AuthorizationReport(
+            context=CONTEXT,
+            outcome=Outcome(status="allowed"),
+            authorization=Authorization(
+                actor="software-engineer", artifact_path="/elsewhere/x.ts", action="create"
+            ),
+        )
+
+        assert list_contract_violations(report) != ()
+
     def test_omits_the_authorization_property_on_an_error_outcome(self) -> None:
         """Spec (Outcomes rule 1): an error outcome carries the error detail and no
         function payload — the output contract's error branch never evaluates

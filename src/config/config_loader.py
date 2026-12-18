@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Iterator, Mapping, Sequence
@@ -13,6 +14,7 @@ import celpy
 from config.access_control_list import AccessControlList
 from config.condition_type_checker import ConditionTypeChecker
 from config.artifact_node import ArtifactNode
+from config.code_repository import CodeRepository
 from config.folder_node import FolderNode
 from config.framework_layout import FrameworkLayout
 from config.harness_requirement import HarnessRequirement
@@ -25,6 +27,7 @@ from config.step_condition import StepCondition
 from config.workflow import Workflow
 from config.workflow_catalog import WorkflowCatalog
 from config.workspace_layout import WorkspaceLayout, paths_can_collide
+from config.workspace_marker import WorkspaceMarker
 from errors import ConfigurationError
 from utils.env_loader import EnvLoader
 from utils.named_file import index_unique_stems
@@ -44,6 +47,9 @@ _MODEL_PROFILES_CONTRACT = "gsmarc://saf/contracts/conf/framework/model-profiles
 _WORKSPACE_CONTRACT = "gsmarc://saf/contracts/conf/framework/workspace.conf/v1"
 _WORKFLOW_CONTRACT = "gsmarc://saf/contracts/conf/framework/workflow.conf/v1"
 _HARNESS_CONTRACT = "gsmarc://saf/contracts/conf/framework/harness.conf/v1"
+_WORKSPACE_MARKER_CONTRACT = "gsmarc://saf/contracts/conf/workspace-marker/v1"
+_WORKSPACE_MARKER_PATH = ".saf/workspace.yaml"
+_RESERVED_REPOSITORY_SLUGS = frozenset({"logs"})
 
 _FRAMEWORK_DIR_KEY = "FRAMEWORK_DIR"
 _REQUIRED_LAYOUT_KEYS = (
@@ -116,6 +122,28 @@ def _map_transitive_predecessors(
     for slug in direct:
         collect(slug)
     return closure
+
+
+def _read_committed_marker(workspace_dir: Path) -> tuple[Path, str] | None:
+    """The workspace's Git top-level and its marker as committed in `HEAD`, if any."""
+
+    def git(*args: str, cwd: Path) -> str | None:
+        try:
+            completed = subprocess.run(
+                ("git", *args), cwd=cwd, text=True, capture_output=True, check=False
+            )
+        except OSError:
+            return None
+        return completed.stdout if completed.returncode == 0 else None
+
+    if not workspace_dir.is_dir():
+        return None
+    # `HEAD:<path>` names a path from the top-level: one Git call answers most workspaces.
+    text = git("show", f"HEAD:{_WORKSPACE_MARKER_PATH}", cwd=workspace_dir)
+    if text is None:
+        return None
+    top = git("rev-parse", "--show-toplevel", cwd=workspace_dir)
+    return None if not top or not top.strip() else (Path(top.strip()), text)
 
 
 def _has_cycle(edges: Mapping[str, tuple[str, ...]]) -> bool:
@@ -273,6 +301,90 @@ class ConfigLoader:
         nodes = tuple(self._build_node(node) for node in data["nodes"])
         self._require_unambiguous_artifact_paths(nodes)
         return WorkspaceLayout(nodes=nodes)
+
+    def load_workspace_marker(self, framework_root: str | Path) -> WorkspaceMarker:
+        """Load the code repositories the workspace marker, committed in `HEAD`, attaches.
+
+        Spec (Configuration plane): the marker is the team's source, read from the
+        workspace's `HEAD` and validated fail fast — each repository's slug unique,
+        neither the marker's `root` nor `logs`, its clone path outside the workspace. A
+        workspace with no committed marker attaches nothing. Whether a clone exists is
+        the write's question (function 8, invariant 9), never the load's: a member
+        without it still runs every other function.
+        """
+        workspace_dir = self.load_framework_layout(framework_root).workspace_dir
+        located = _read_committed_marker(workspace_dir)
+        if located is None:
+            return WorkspaceMarker(workspace_dir=workspace_dir)
+        top_level, text = located
+        source = f"{top_level / _WORKSPACE_MARKER_PATH} (HEAD)"
+        try:
+            data = _to_plain_data(self._yaml_loader.parse_json_data(text))
+        except Exception as failure:  # the marker's YAML itself does not parse
+            raise ConfigurationError(
+                "invalid-configuration-source",
+                f"Configuration source '{source}' does not parse: {failure}.",
+                False,
+            ) from failure
+        errors = self._schema_validator.validate_instance(_WORKSPACE_MARKER_CONTRACT, data)
+        if errors:
+            reports = "; ".join(f"{error.path or '/'}: {error.message}" for error in errors)
+            raise ConfigurationError(
+                "invalid-configuration-source",
+                f"Contract schema validation failed for '{source}': {reports}",
+                False,
+            )
+        repositories = tuple(
+            self._build_code_repository(entry, data["root"], top_level, source)
+            for entry in data.get("codeRepositories", ())
+        )
+        slugs = [repository.slug for repository in repositories]
+        duplicated = sorted({slug for slug in slugs if slugs.count(slug) > 1})
+        if duplicated:
+            raise ConfigurationError(
+                "invalid-workspace-marker",
+                f"Workspace marker '{source}' attaches the code repository "
+                f"'{duplicated[0]}' more than once.",
+                False,
+            )
+        return WorkspaceMarker(workspace_dir=workspace_dir, code_repositories=repositories)
+
+    def _build_code_repository(
+        self, entry: Mapping[str, Any], root: str, top_level: Path, source: str
+    ) -> CodeRepository:
+        """Build one attached repository, refusing a reserved slug or a clone in the workspace."""
+        slug = entry["slug"]
+        if slug == root or slug in _RESERVED_REPOSITORY_SLUGS:
+            raise ConfigurationError(
+                "invalid-workspace-marker",
+                f"Workspace marker '{source}': code repository slug '{slug}' is reserved "
+                f"(the workspace root '{root}', or 'logs').",
+                False,
+            )
+        declared = Path(entry["path"])
+        clone_dir = Path(os.path.normpath(top_level / declared))
+        workspace = Path(os.path.realpath(top_level))
+        real_clone = Path(os.path.realpath(clone_dir))
+        if (
+            declared.is_absolute()
+            or "\\" in entry["path"]
+            or real_clone == workspace
+            or workspace in real_clone.parents
+            or real_clone in workspace.parents
+        ):
+            raise ConfigurationError(
+                "invalid-workspace-marker",
+                f"Workspace marker '{source}': code repository '{slug}' must lie outside "
+                f"the workspace, at a path relative to its Git top-level with forward "
+                f"slashes, not '{entry['path']}'.",
+                False,
+            )
+        return CodeRepository(
+            slug=slug,
+            clone_dir=clone_dir,
+            writers=frozenset(entry["writers"]),
+            governed=bool(entry["governed"]),
+        )
 
     def load_harness_requirement(self, framework_root: str | Path) -> HarnessRequirement:
         """Load the harness versions the framework supports (`require`, PEP 440)."""

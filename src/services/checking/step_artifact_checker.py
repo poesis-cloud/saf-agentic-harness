@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Mapping, Sequence, cast
 
+from config import WorkspaceMarker
 from errors import StateError
 from services.checking.artifact_check import ArtifactCheck
 from services.checking.artifact_check_report import ArtifactCheckReport
@@ -34,10 +35,12 @@ class StepArtifactChecker(CheckingService):
         session_log_store: SessionLogStore,
         artifact_store: ArtifactStore,
         clock: Clock | None = None,
+        workspace_marker: WorkspaceMarker | None = None,
     ) -> None:
         """Create the checker over its log store and the Git plane it transacts on."""
         super().__init__(session_log_store, clock)
         self._artifact_store = artifact_store
+        self._workspace_marker = workspace_marker
 
     def check_step_artifact(
         self,
@@ -67,10 +70,15 @@ class StepArtifactChecker(CheckingService):
         covering the whole set — when reverted, the same entry's report carries
         the revert records, so there is no second revert entry.
         """
-        artifact_paths: tuple[Path, ...] = request["artifact_paths"]
+        artifact_paths = tuple(
+            path for path in request["artifact_paths"] if not self._is_code_path(path)
+        )
         step_ref = self._artifact_store.find_step_ref(session_id)
-        failures = self._validate_staged_set(artifact_paths, step_ref)
-        if failures:
+        failures = self._validate_staged_set(artifact_paths, step_ref) if artifact_paths else {}
+        if not artifact_paths:
+            # Invariant 6: a set of only code-repository paths writes no artifact.
+            outcome, reverted, commit = Outcome(status=_VALID), (), None
+        elif failures:
             checks = self._discard_staged_set(artifact_paths, failures, step_ref)
             outcome, reverted, commit = Outcome(status=_REVERTED), checks, None
         else:
@@ -96,6 +104,17 @@ class StepArtifactChecker(CheckingService):
         )
         self._journal_report(session_id, report)
         return report
+
+    def _is_code_path(self, artifact_path: Path) -> bool:
+        """Whether a path lies in an attached code repository (function 9, invariant 6).
+
+        It is not an artifact: neither validated, committed nor reverted — left out of
+        the set.
+        """
+        return (
+            self._workspace_marker is not None
+            and self._workspace_marker.locate(artifact_path) is not None
+        )
 
     def _build_report(
         self,

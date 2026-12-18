@@ -30,15 +30,24 @@
         },
         "authorization": {
           "$ref": "#/$defs/authorization",
-          "required": [
-            "resource"
-          ],
           "not": {
             "required": [
               "failureMessage"
             ]
           },
-          "description": "The authorization decision details. An allow is always a decision about a RESOLVED resource (invariant 2), so this branch requires it."
+          "description": "The authorization decision details. An allow is a decision about a RESOLVED resource (invariant 2), or about a path in an attached code repository (invariant 9), so this branch requires one of them.",
+          "anyOf": [
+            {
+              "required": [
+                "resource"
+              ]
+            },
+            {
+              "required": [
+                "repository"
+              ]
+            }
+          ]
         }
       }
     },

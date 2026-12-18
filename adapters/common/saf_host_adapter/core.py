@@ -207,6 +207,24 @@ class HarnessRequest:
     inquiry: Mapping[str, str]
 
 
+def _names_code_repository(report: Mapping[str, Any]) -> bool:
+    """Whether an `allowed` authorization report names an attached code repository."""
+    authorization = report.get("authorization")
+    return isinstance(authorization, Mapping) and isinstance(
+        authorization.get("repository"), str
+    )
+
+
+def _split_at_existing_folder(folder: PurePath) -> tuple[str | None, tuple[str, ...]]:
+    """The nearest existing folder at or above `folder`, and the parts missing below it."""
+    candidate = folder
+    while not os.path.isdir(str(candidate)):
+        if candidate.parent == candidate:
+            return None, ()
+        candidate = candidate.parent
+    return str(candidate), folder.relative_to(candidate).parts
+
+
 def _stderr(message: str) -> None:
     print(message, file=sys.stderr)
 
@@ -632,22 +650,28 @@ class Adapter:
     def _prepare_parent_folders(self, hook: HookInput, paths: Sequence[str]) -> None:
         """H3 host adaptation — the runtime's `create` refuses a missing parent folder, and
         no other tool offered to every model creates one. Once the WHOLE firing is allowed,
-        create the missing folders of each harness-allowed `create` target inside the
-        workspace: folders only, no content, no commit (git does not track empty folders).
+        create the missing folders of each harness-allowed `create` target: folders only, no
+        content, no commit (git does not track empty folders).
 
-        Containment is checked lexically here and enforced again on the REAL filesystem by
-        `make_folders`, which refuses any symlink or junction under the workspace."""
+        Inside the workspace, containment is checked lexically here and enforced again on
+        the REAL filesystem by `make_folders`, which refuses any symlink or junction under
+        the workspace. Outside it, only a target the harness allowed in an attached code
+        repository is collected (core spec, function 8, invariant 9, which checked the real
+        path of its nearest existing folder): the missing folders are created below that
+        folder, refusing any link on the way just the same."""
         for raw in paths:
-            if not is_within(raw, hook.cwd, self._workspace_dir):
-                continue
             resolved = resolve_host_path(raw, hook.cwd, self._workspace_dir)
             if type(resolved) is not type(PurePath()):
                 continue
-            parts = workspace_parts(resolved.parent, self._workspace_dir)
-            if parts is None:
+            if is_within(raw, hook.cwd, self._workspace_dir):
+                base: str | None = self._workspace_dir
+                parts = workspace_parts(resolved.parent, self._workspace_dir)
+            else:
+                base, parts = _split_at_existing_folder(resolved.parent)
+            if base is None or parts is None:
                 continue
             try:
-                self._make_folders(self._workspace_dir, parts)
+                self._make_folders(base, parts)
             except OSError as failure:
                 self._diagnostic(
                     f"[{self._adapter_id}] could not create the folder of '{raw}': {failure}"
@@ -874,6 +898,10 @@ class Adapter:
                 action == "create"
                 and read_status(report) == _ALLOWED
                 and call.name not in self._binding.patch_tools
+                and (
+                    is_within(path, hook.cwd, self._workspace_dir)
+                    or _names_code_repository(report)
+                )
             ):
                 creations.append(path)
         return "; ".join(reasons) or None
