@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from saf_host_adapter import shell_reads
-from saf_host_adapter.shell_reads import is_read_only
+from saf_host_adapter.shell_reads import discard_harmless_redirections, is_read_only
 
 WS = "/tmp/saf-ws"
 
@@ -130,3 +130,26 @@ def test_an_executable_the_user_can_modify_is_not_trusted(
         not os.access(os.path.realpath("/bin/cat"), os.W_OK)
     )
     assert not is_read_only("cat portfolio/a.md", which=lambda program: None)
+
+
+@pytest.mark.parametrize(
+    "redirection",
+    ["2>&1", ">&2", "2>/dev/null", "2> /dev/null", ">/dev/null", ">>/dev/null", "&>/dev/null",
+     "&>>/dev/null"],
+)
+def test_a_harmless_redirection_is_discarded(redirection: str) -> None:
+    """Discarded or merged output names no file: the I9 guard and `is_read_only` share it."""
+    command = f"npm test -- --watch=false {redirection} | tail -15"
+    assert discard_harmless_redirections(command).split() == [
+        "npm", "test", "--", "--watch=false", "|", "tail", "-15"]
+
+
+@pytest.mark.parametrize(
+    "redirection",
+    ["2>notes.md", "> notes.md", ">>notes.md", "&>notes.md", "2>/dev/nullx",
+     "2>/dev/null/../../notes.md"],
+)
+def test_a_redirection_to_a_file_is_kept(redirection: str) -> None:
+    """A redirection that writes a file stays, `/dev/null` only as a whole word."""
+    command = f"npm test {redirection}"
+    assert discard_harmless_redirections(command).split() == command.split()

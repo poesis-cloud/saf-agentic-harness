@@ -871,3 +871,45 @@ def test_a_read_only_shell_command_naming_the_workspace_passes_the_guard(
                          tool_input={"command": f"echo x > {WORKSPACE}/notes/x.md"})
     assert rig.fire(reads) is None
     assert "references the governed workspace path" in _deny_reason(rig.fire(writes))
+
+
+def _shell_from_the_workspace(command: str) -> dict:
+    return {**main_thread("PreToolUse", tool_name="Bash", tool_use_id="toolu_redirect",
+                          tool_input={"command": command}), "cwd": WORKSPACE}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npm --prefix /home/user/front test -- --watch=false 2>&1 | tail -15",
+        "npm --prefix /home/user/front test -- --watch=false --reporters=verbose 2>&1 | tail -40",
+        "npm --prefix /home/user/front test 2>/dev/null | tail -15",
+        "npm --prefix /home/user/front test -- --watch=false &>/dev/null",
+        "node -e 'console.log(1 > 0)'",
+        'node -e "console.log(2 >= 1)" 2>&1',
+    ],
+)
+def test_a_discarded_or_merged_output_names_no_workspace_path(rig: Rig, command: str) -> None:
+    """Run from the workspace, `2>&1` after `--` and `2>/dev/null` were taken for workspace
+    paths, and a command naming none was denied (a test run on a code repository)."""
+    rig.open_turn()
+    assert rig.fire(_shell_from_the_workspace(command)) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npm --prefix /home/user/front test >log.txt",
+        "npm --prefix /home/user/front test > log.txt",
+        "npm --prefix /home/user/front test 2>>log.txt",
+        "npm --prefix /home/user/front test -- --watch=false &>log.txt",
+        "npm --prefix /home/user/front test 2>notes/log.txt",
+        "npm --prefix /home/user/front test 2>/dev/null/../../workspace/log.txt",
+    ],
+)
+def test_a_redirection_into_the_workspace_is_denied(rig: Rig, command: str) -> None:
+    """The target of an output redirection is always a path: a bare new name, written from
+    the workspace, writes the workspace."""
+    rig.open_turn()
+    reason = _deny_reason(rig.fire(_shell_from_the_workspace(command)))
+    assert "references the governed workspace path" in reason

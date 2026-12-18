@@ -4,6 +4,17 @@ All notable changes to this project are documented here. Versions follow
 [SemVer](https://semver.org/); pre-release tags (`-alpha`, `-beta`, `-rc`) are published as
 GitHub pre-releases.
 
+## Unreleased
+
+### Fixes
+
+- **The I9 shell guard no longer reads a redirection as a workspace path.** Run from the
+  workspace, `2>&1` after `--` and `2>/dev/null` were taken for workspace paths, so a command
+  naming none was denied, for example a test run on a code repository
+  (`npm --prefix <clone> test -- --watch=false 2>&1`). Discarded or merged output now names
+  nothing, on both hosts. The target of an output redirection is now always checked as a
+  path, outside quotes, so `<command> > new.md` run from the workspace is denied as well.
+
 ## v1.0.0-alpha.5
 
 ### Known issue

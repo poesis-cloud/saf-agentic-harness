@@ -54,15 +54,24 @@ _GIT_EXECUTING = ("--ext-diff", "--textconv", "--filters", "--output", "--exec-p
                   "--config-env", "--upload-pack", "--receive-pack")
 _OPERATORS = frozenset({";", "&&", "||", "|"})
 # `2>/dev/null`, `>/dev/null`, `&>/dev/null`, `2>&1`, `>&2`: discarded or merged output.
-_HARMLESS_REDIRECTIONS = re.compile(r"(?:\d*|&)>>?\s*/dev/null\b|\d*>&\d")
+# `/dev/null` only as a whole word: `2>/dev/null/../x` names a file.
+_HARMLESS_REDIRECTIONS = re.compile(
+    r"(?:\d*|&)>>?\s*/dev/null(?![^\s;&|)])|\d*>&\d+(?![^\s;&|)])"
+)
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def discard_harmless_redirections(command: str) -> str:
+    """`command` without its discarded or merged output (`2>&1`, `2>/dev/null`…): they name
+    no file, for this check and for the I9 guard alike. A redirection to a file stays."""
+    return _HARMLESS_REDIRECTIONS.sub(" ", command)
 
 
 def is_read_only(command: str, which: Callable[[str], str | None] = shutil.which) -> bool:
     """Whether every part of `command` only reads (see the module docstring)."""
     if any(marker in command for marker in ("$(", "`", "<(", ">(", "<<")) or _expands(command):
         return False
-    stripped = _HARMLESS_REDIRECTIONS.sub(" ", command)
+    stripped = discard_harmless_redirections(command)
     lexer = shlex.shlex(stripped.replace("\n", " ; "), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""
@@ -206,4 +215,4 @@ def _git_reads(arguments: list[str]) -> bool:
     return False
 
 
-__all__ = ["is_read_only"]
+__all__ = ["discard_harmless_redirections", "is_read_only"]

@@ -39,7 +39,7 @@ from .paths import host_basename, is_within, relativize, resolve_host_path, work
 from .payload import HookInput, MalformedPayloadError, ToolCall, sanitize_identifier
 from .reports import ContextRenderer, describe_report, read_status
 from .runner import CommandRunner, HarnessCommandError
-from .shell_reads import is_read_only
+from .shell_reads import discard_harmless_redirections, is_read_only
 from .tracker import (
     STEP_ORIGIN,
     TURN_ORIGIN,
@@ -184,9 +184,23 @@ def _command_grammar(powershell: bool) -> tuple[re.Pattern[str], re.Pattern[str]
 
 _COMMAND_GRAMMARS = {flavor: _command_grammar(flavor) for flavor in (False, True)}
 _TOKEN_TRIM = "'\"();|&<>`"
+# The operator of an output redirection, ahead of its target (`>x`, `2>>x`, `&>x`, `>&x`,
+# `>|x`), or alone when the target is the next token (`> x`).
+_OUTPUT_REDIRECTION = re.compile(r"^(?:\d+|&)?>(?:>|&|\|)?")
 # A `<rev>:<path>` git object name (`HEAD:portfolio/x.md`): never a drive (`C:`), a variable
 # (`$env:TEMP`) or a URL.
 _GIT_REVISION_PATH = re.compile(r"^(?![A-Za-z]:)[^:/\\$]+:(?!//)(?P<path>.+)$")
+
+
+def _quote_after(token: str, quote: str) -> str:
+    """The quote still open after `token`, given the one open before it (`""` for none)."""
+    for char in token:
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+    return quote
+
 
 # The deny reason is the ONLY preToolUse field the runtime shows the agent, so it carries the
 # harness's answer; these prefixes tell a result from a refusal of the request itself.
@@ -1087,19 +1101,35 @@ class Adapter:
         it has a separator or a leading `.`, when it exists, or when it follows `--`. A git
         `<rev>:<path>` object name counts as a path from the repository root: the workspace
         when `cwd` is inside it.
+
+        A redirection is not a path: discarded or merged output (`2>&1`, `2>/dev/null`)
+        names nothing, and the target of an output redirection (`>x`, `2>>x`, or the token
+        after a lone `>`) is always a path, a bare new name included. A `>` within quotes
+        (`--format='%h > %s'`) is no redirection.
         """
-        pathspecs_only = False
-        for token in command.split():
+        pathspecs_only = redirected = False
+        quote = ""
+        for token in discard_harmless_redirections(command).split():
+            unquoted = not quote
+            quote = _quote_after(token, quote)
+            operator = _OUTPUT_REDIRECTION.match(token) if unquoted else None
+            if operator is not None:
+                target = token[operator.end():].strip(_TOKEN_TRIM)
+                if target and self._names_guarded_path(target, cwd, True):
+                    return target
+                redirected = not target
+                continue
             candidate = token.strip(_TOKEN_TRIM)
             if not candidate:
                 if any(separator in token for separator in ";|&"):
-                    pathspecs_only = False
+                    pathspecs_only = redirected = False
                 continue
             if candidate == "--":
                 pathspecs_only = True
                 continue
-            if self._names_guarded_path(candidate, cwd, pathspecs_only):
+            if self._names_guarded_path(candidate, cwd, pathspecs_only or redirected):
                 return candidate
+            redirected = False
         return None
 
     def _names_guarded_path(self, candidate: str, cwd: str | None, pathspec: bool) -> bool:

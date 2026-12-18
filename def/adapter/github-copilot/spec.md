@@ -389,6 +389,10 @@ own permission flow still applies to what the harness lets through.
      `<rev>:<path>` object name (e.g. `git show HEAD:<path>`), resolved from the workspace
      when `cwd` is inside it.
    - The value of a `-option=value` token is checked like a token.
+   - A redirection is not a path: discarded or merged output (`2>&1`, `>&2`, `2>/dev/null`,
+     `&>/dev/null`) names nothing. The target of an output redirection (`>x`, `2>>x`, `&>x`,
+     or the token after a lone `>`, outside quotes) is always a path reference, a bare new
+     name included.
 
 ### H5/H6 — postToolUse / postToolUseFailure
 
