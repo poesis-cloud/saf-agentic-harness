@@ -996,13 +996,19 @@ def test_a_digit_ending_a_file_name_is_no_descriptor(tmp_path: Path, binding) ->
     assert rig.fire(_shell_in(workspace, "rm scratch2>/dev/null")) is None
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows forbids `>` in a file name")
-def test_a_quoted_name_is_never_cut_by_a_redirection_inside_it(tmp_path: Path, binding) -> None:
+# Windows forbids `>` in a file name: there, a quoted `&` and `;` make the same case.
+_QUOTED_NAMES = ["report&1;backup"] + ([] if os.name == "nt" else ["report>&1;backup"])
+
+
+@pytest.mark.parametrize("name", _QUOTED_NAMES)
+def test_a_quoted_name_is_never_cut_by_an_operator_inside_it(
+    tmp_path: Path, binding, name: str
+) -> None:
     """Second review of #71: `rm 'report>&1;backup'` deletes the file of that name, so the
-    `>&1` inside the quotes is text, not merged output to discard."""
-    rig, workspace = _rig_over(tmp_path, binding, ("report>&1;backup",))
-    reason = _deny_reason(rig.fire(_shell_in(workspace, "rm 'report>&1;backup'")))
-    assert "'report>&1;backup'" in reason
+    `>&1` inside the quotes is text, not merged output to discard; nor is a quoted `&` or
+    `;` a control operator."""
+    rig, workspace = _rig_over(tmp_path, binding, (name,))
+    assert f"'{name}'" in _deny_reason(rig.fire(_shell_in(workspace, f"rm '{name}'")))
 
 
 def test_a_control_operator_ends_the_operand_before_it(tmp_path: Path, binding) -> None:
