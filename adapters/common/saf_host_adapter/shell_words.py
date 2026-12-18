@@ -16,6 +16,8 @@ because a quote state that leaks hides every redirection after it. This reader f
   commands whose words are read like any other;
 - attached operators: `ok>x.md` is the word `ok`, then the redirection `>x.md`; a
   descriptor counts only as a whole word (`2>x`), so in `report2>x` the `2` is the file's;
+  the `)` closing a subshell or a substitution ends the word before it, so in
+  `(rm report)2>x` the operand is `report`;
 - process substitution (POSIX): `>(cmd)` is a word, not a redirection.
 
 It reads; it runs and expands nothing. Where it cannot tell, a `>` stays a redirection and
@@ -227,13 +229,17 @@ class _Reader:
         self.start, self.redirection = cut, True
 
     def _close_substitution(self, index: int) -> None:
-        """At the `)` or backtick closing a substitution or a subshell. Back inside quotes,
-        the word read inside ends there, and the rest of the quoted text is a new word."""
+        """At the `)` or backtick closing a substitution or a subshell, the word read inside
+        ends. Back inside quotes, the rest of the quoted text is a new word. Back among
+        commands, what follows is a word of its own: the `)` of a subshell is an operator,
+        so `(rm report)2>/dev/null` deletes `report` and sends descriptor 2 away. After
+        `$( … )` bash goes on with the word (`$(echo hi)2>x` writes `hi2` to x), and read
+        apart, the target is checked all the same."""
         self.stack.pop()
-        if self.stack[-1] not in _COMMAND_CONTEXTS:
-            self._end_word(index)
-            if self.stack[-1] != "<<":  # a here-document body outside `$( … )` is data
-                self.start = index + 1
+        self._end_word(index)
+        # Quoted text goes on; a here-document body outside `$( … )` is data.
+        if self.stack[-1] not in _COMMAND_CONTEXTS and self.stack[-1] != "<<":
+            self.start = index + 1
 
     def _skip_heredoc_bodies(self, index: int) -> int:
         """Past the bodies of the here-documents opened on the line just ended."""

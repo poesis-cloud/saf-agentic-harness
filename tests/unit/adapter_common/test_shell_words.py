@@ -81,8 +81,26 @@ def test_a_command_substitution_inside_double_quotes_is_read_as_commands() -> No
 
 
 def test_a_process_substitution_is_no_redirection() -> None:
-    assert _texts("echo ok > >(cat)") == ["echo", "ok", ">", ">(cat)"]
+    assert _texts("echo ok > >(cat)") == ["echo", "ok", ">", ">(cat"]
     assert _redirections("echo ok 2>(cat)") == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "(rm report)2>/dev/null",
+        "echo $(rm report)2>/dev/null",
+        "echo `rm report`2>/dev/null",
+        "$( (rm report)2>/dev/null )",
+    ],
+)
+def test_a_closing_paren_ends_the_word_before_it(command: str) -> None:
+    """Sixth review of #71: `(rm report)2>/dev/null` deletes `report`, and the `)` of the
+    subshell is an operator, so the `2` opens a redirection of its own. Read as one word,
+    `report)2` named no file, and the `>/dev/null` left was discarded."""
+    words = [word for word in shell_words(command, False) if word]
+    assert Word("report", False) in words
+    assert Word("2>/dev/null", True) in words
 
 
 @pytest.mark.parametrize(

@@ -24,8 +24,9 @@ GitHub pre-releases.
   `2>&1>/dev/null` counts as read-only. A string comparison in `[[ … ]]` and a process
   substitution (`> >(cat)`) are no longer taken for files.
 - **Control operators, arithmetic and here-document delimiters.** `;`, `&&`, `||`, `|` and
-  `&` end the word before them (`rm report;echo>/dev/null` names `report`). A `>` or `<<` in
-  bash arithmetic (`$((2 > 1))`, `$((1 << 2))`) is neither a redirection nor a
+  `&` end the word before them (`rm report;echo>/dev/null` names `report`), and so does the
+  `)` closing a subshell or a substitution (`(rm report)2>/dev/null` names `report`). A `>`
+  or `<<` in bash arithmetic (`$((2 > 1))`, `$((1 << 2))`) is neither a redirection nor a
   here-document. A here-document delimiter is read after quote removal (`<<"E'OF"`,
   `<<$'EOF'`). A substitution inside `[[ … ]]` keeps its redirections checked.
 - **Quote removal as the shell does it.** A redirection target is classified after quote

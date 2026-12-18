@@ -1064,6 +1064,25 @@ def test_a_control_operator_ends_the_operand_before_it(tmp_path: Path, binding) 
 @pytest.mark.parametrize(
     "command",
     [
+        "(rm report)2>/dev/null",
+        "echo $(rm report)2>/dev/null",
+        "echo `rm report`2>/dev/null",
+        "$( (rm report)2>/dev/null )",
+    ],
+)
+def test_a_subshell_or_a_substitution_ends_its_operand_at_the_paren(
+    tmp_path: Path, binding, command: str
+) -> None:
+    """Sixth review of #71: `(rm report)2>/dev/null` deletes `report`, which main denied.
+    Read as `report)2`, it named no file, and the `>/dev/null` left was harmless."""
+    rig, workspace = _rig_over(tmp_path, binding, ("report",))
+    assert "'report'" in _deny_reason(rig.fire(_shell_in(workspace, command)))
+    assert rig.fire(_shell_in(workspace, command.replace("rm report", "cat scratch"))) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         'sh -c "rm -rf workspace/portfolio"',
         "python3 - <<'EOF'\npath = 'workspace/portfolio/x.md'\nEOF",
         "python3 - <<EOF\npath = 'workspace/portfolio/x.md'\nEOF",
