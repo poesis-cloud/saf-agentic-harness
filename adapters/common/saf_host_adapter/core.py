@@ -187,6 +187,13 @@ _TOKEN_TRIM = "'\"();|&<>`"
 # A `<rev>:<path>` git object name (`HEAD:portfolio/x.md`): never a drive (`C:`), a variable
 # (`$env:TEMP`) or a URL.
 _GIT_REVISION_PATH = re.compile(r"^(?![A-Za-z]:)[^:/\\$]+:(?!//)(?P<path>.+)$")
+# Merged, closed or discarded output written as a whole word names no path (#70): `2>&1`,
+# `>&2`, `2>&-`; `2>/dev/null`, `&>/dev/null` in a POSIX shell; `2>$null`, `*>$null`,
+# `*>&1` in PowerShell, where `*` is no glob.
+_HARMLESS_REDIRECTION = {
+    False: re.compile(r"[0-9]*>&(?:[0-9]+|-)|(?:[0-9]*|&)>>?/dev/null"),
+    True: re.compile(r"(?:[0-9]*|\*)>&(?:[0-9]+|-)|(?:[0-9]*|\*)>>?\$null", re.IGNORECASE),
+}
 
 # The deny reason is the ONLY preToolUse field the runtime shows the agent, so it carries the
 # harness's answer; these prefixes tell a result from a refusal of the request itself.
@@ -1086,10 +1093,14 @@ class Adapter:
         A relative path resolves against the event's `cwd`. A token is taken as a path when
         it has a separator or a leading `.`, when it exists, or when it follows `--`. A git
         `<rev>:<path>` object name counts as a path from the repository root: the workspace
-        when `cwd` is inside it.
+        when `cwd` is inside it. A whole-word redirection that merges, closes or discards
+        output (`2>&1`, `2>/dev/null`, `2>$null` in PowerShell) is no token.
         """
         pathspecs_only = False
+        harmless = _HARMLESS_REDIRECTION[self._invocation.windows]
         for token in command.split():
+            if harmless.fullmatch(token):
+                continue
             candidate = token.strip(_TOKEN_TRIM)
             if not candidate:
                 if any(separator in token for separator in ";|&"):

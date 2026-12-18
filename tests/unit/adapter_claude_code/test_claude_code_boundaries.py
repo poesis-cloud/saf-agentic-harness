@@ -871,3 +871,76 @@ def test_a_read_only_shell_command_naming_the_workspace_passes_the_guard(
                          tool_input={"command": f"echo x > {WORKSPACE}/notes/x.md"})
     assert rig.fire(reads) is None
     assert "references the governed workspace path" in _deny_reason(rig.fire(writes))
+
+
+def _shell_from_a_workspace(tmp_path: Path, binding, files: tuple[str, ...] = ()):
+    """A rig whose workspace is a real folder holding `files`, its turn open, and a way to
+    fire a Bash command run from that folder."""
+    from claude_rig import PYTHON, Adapter, ContextRenderer, FakeRunner, HarnessInvocation, SessionTracker
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    for name in files:
+        (workspace / name).write_text("x", encoding="utf-8")
+    tracker, runner = SessionTracker(tmp_path / "state"), FakeRunner()
+    adapter = Adapter(
+        binding=binding,
+        tracker=tracker,
+        context_renderer=ContextRenderer(tmp_path, tmp_path),
+        runner=runner,
+        workspace_dir=str(workspace),
+        invocation=HarnessInvocation(
+            python=PYTHON, harness=HARNESS, windows=False, framework_dir=str(tmp_path),
+            workspace_dir=str(workspace),
+        ),
+        diagnostic=lambda _: None,
+        make_folders=lambda root, parts: None,
+        harness_version="1.0.0a3",
+    )
+    rig = Rig(adapter, runner, tracker, binding, [])
+    rig.open_turn()
+
+    def fire(command: str):
+        return rig.fire({**main_thread("PreToolUse", tool_name="Bash", tool_use_id="toolu_in",
+                                       tool_input={"command": command}), "cwd": str(workspace)})
+
+    return fire
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npm --prefix ../front test -- --watch=false 2>&1 | tail -15",
+        "npm --prefix ../front test -- --watch=false --reporters=verbose 2>&1 | tail -30",
+        "npm --prefix ../front test 2>/dev/null | tail -15",
+        "npm --prefix ../front test -- --watch=false >/dev/null 2>&1",
+        "npm --prefix ../front test -- --watch=false &>/dev/null",
+        "npm --prefix ../front test -- --watch=false 2>>/dev/null 1>&2",
+        "npm --prefix ../front test -- --watch=false 2>&-",
+    ],
+)
+def test_merged_or_discarded_output_names_no_workspace_path(
+    tmp_path: Path, binding, command: str
+) -> None:
+    """Issue #70: run from the workspace, `2>&1` after `--` and `2>/dev/null` were taken
+    for workspace paths, and a test run on a code repository was denied."""
+    fire = _shell_from_a_workspace(tmp_path, binding)
+    assert fire(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm report2>/dev/null",  # attached to a word: `report2`, not a redirection alone
+        "rm '2>/dev/null'",  # quoted: a name
+        "rm -- *>&1",  # `*` is a glob in bash
+        "rm -- 2>&1x",
+    ],
+)
+def test_only_a_whole_harmless_redirection_is_dropped(
+    tmp_path: Path, binding, command: str
+) -> None:
+    """Issue #70: the guard drops a merged or discarded output only as a whole word; any
+    other token is read as before."""
+    fire = _shell_from_a_workspace(tmp_path, binding, ("report2",))
+    assert "governed workspace path" in _deny_reason(fire(command))

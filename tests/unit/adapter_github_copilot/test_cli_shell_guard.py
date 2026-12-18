@@ -51,6 +51,7 @@ def _reason(rig: Rig, command: str, cwd: str) -> str | None:
         r"Get-Content .\portfolio\portfolio-manifest.yaml",
         "git add .",
         "Out-File --FilePath=portfolio/x.md",
+        "npm --prefix ..\\front test 2>/dev/null",  # in PowerShell, /dev/null is a file
     ],
 )
 def test_a_relative_workspace_path_from_inside_the_workspace_is_denied(
@@ -70,6 +71,11 @@ def test_a_relative_workspace_path_from_inside_the_workspace_is_denied(
         "Invoke-WebRequest https://example.com/portfolio/x.md",
         r"Get-ChildItem $env:TEMP\portfolio",
         "Write-Output done",
+        "npm --prefix ..\\front test -- --watch=false 2>&1",
+        "npm --prefix ..\\front test -- --watch=false *>&1",
+        "git status --short 2>$null",
+        "npm --prefix ..\\front test -- --watch=false *>$null",
+        "npm --prefix ..\\front test -- --watch=false 2>&1 >$NULL",
     ],
 )
 def test_commands_naming_no_workspace_path_still_pass_from_inside_the_workspace(
