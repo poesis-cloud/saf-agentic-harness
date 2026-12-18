@@ -309,7 +309,10 @@ own permission flow still applies to what the harness lets through.
    other. Every call is decided. ANY denial denies the whole firing, and the reasons are joined.
 3. **H2:** `mode` in `asyncDispatchModes` → deny. Otherwise `check-step-preconditions`; `fail`
    → deny with the failing conditions.
-4. **H3:** extract `(path, action)` targets.
+4. **H3:** extract `(path, action)` targets. A target outside the workspace is passed as its
+   absolute path: `check-step-authorization` admits it only in an attached code repository
+   (core spec, function 8, invariant 9). The missing-folder adaptation stays inside the
+   workspace.
    - `create`/`edit` → `path`.
    - `str_replace_editor` → `path`, with the action refined by `command`; `view` is read-only.
    - `apply_patch` → the `*** Add/Update/Delete File:` and `*** Move to:` headers.
