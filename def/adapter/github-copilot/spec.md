@@ -388,6 +388,15 @@ own permission flow still applies to what the harness lets through.
    - Git pathspecs are path references: every token after `--`, and the `<path>` of a
      `<rev>:<path>` object name (e.g. `git show HEAD:<path>`), resolved from the workspace
      when `cwd` is inside it.
+   - No token, even after `--`, is a whole-word redirection that merges, closes or discards
+     output (#70): in a POSIX shell `2>&1`, `>&2`, `2>&-`, `2>/dev/null`, `&>/dev/null` and
+     their `>>` forms, with a one-digit descriptor; in PowerShell `2>&1`, `*>&1`, `2>$null`,
+     `*>$null`, with stream 1 to 6 or `*`, merged only into 1. It is dropped only when the
+     rest of the command is plain words (ASCII letters, digits and `_ . / : = + , @ -`; in
+     PowerShell with `\` and without `@ ,`), the operators `| & ;`, and spaces, tabs or
+     newlines. Any other character (a quote, an escape, `$`, `~`, a glob, a bracket, another
+     redirection, `#`, `!`, `%`, a non-ASCII character or another blank) makes the whole
+     command read as if the exception did not exist.
    - The value of a `-option=value` token is checked like a token.
 
 ### H5/H6 — postToolUse / postToolUseFailure
