@@ -54,6 +54,10 @@ def _reason(rig: Rig, command: str, cwd: str) -> str | None:
         "Write-Output x >notes.md",
         "Write-Output x > notes.md",
         "npm --prefix ..\\front test -- --watch=false 2>notes.md",
+        "Write-Output ok>attached.md",
+        "Write-Output ok>>attached.md",
+        "Write-Output ok > -log.txt",
+        "Write-Output ok>-log.txt",
     ],
 )
 def test_a_relative_workspace_path_from_inside_the_workspace_is_denied(
@@ -77,6 +81,8 @@ def test_a_relative_workspace_path_from_inside_the_workspace_is_denied(
         "npm --prefix ..\\front test 2>/dev/null",
         "git status --short 2>$null",
         "git log --format='%h > %s' -3",
+        "git log --format='%h>%s' -3",
+        "npm --prefix ..\\front test -- --watch=false 2>& 1",
     ],
 )
 def test_commands_naming_no_workspace_path_still_pass_from_inside_the_workspace(
@@ -112,6 +118,26 @@ def test_a_bare_name_that_exists_in_the_workspace_is_denied(tmp_path: Path, bind
     rig.open_turn()
     assert _reason(rig, "Remove-Item -Recurse portfolio", str(workspace)) is not None
     assert _reason(rig, "Remove-Item -Recurse scratch", str(workspace)) is None
+
+
+def test_dev_null_is_an_ordinary_path_in_powershell(tmp_path: Path, binding) -> None:
+    """PowerShell has no `/dev/null`: `>/dev/null` writes the file `null` under `\\dev` of the
+    current drive, so with the workspace at `C:\\dev` it writes the workspace."""
+    tracker, runner = SessionTracker(tmp_path / "state"), FakeRunner()
+    adapter = Adapter(
+        binding=binding,
+        tracker=tracker,
+        context_renderer=ContextRenderer(tmp_path, tmp_path),
+        runner=runner,
+        workspace_dir="C:\\dev",
+        invocation=make_invocation(workspace_dir="C:\\dev", framework_dir="C:\\"),
+        diagnostic=lambda _: None,
+    )
+    rig = Rig(adapter, runner, tracker, binding, [])
+    rig.open_turn()
+    reason = _reason(rig, "Write-Output x >/dev/null", "C:\\dev")
+    assert reason is not None and "governed workspace path" in reason
+    assert _reason(rig, "Write-Output x >$null", "C:\\dev") is None
 
 
 @pytest.mark.parametrize(

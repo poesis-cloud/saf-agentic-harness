@@ -134,8 +134,8 @@ def test_an_executable_the_user_can_modify_is_not_trusted(
 
 @pytest.mark.parametrize(
     "redirection",
-    ["2>&1", ">&2", "2>/dev/null", "2> /dev/null", ">/dev/null", ">>/dev/null", "&>/dev/null",
-     "&>>/dev/null"],
+    ["2>&1", ">&2", "2>& 1", "2>&-", "12>&1", "2>/dev/null", "2> /dev/null", ">/dev/null",
+     ">>/dev/null", "&>/dev/null", "&>>/dev/null"],
 )
 def test_a_harmless_redirection_is_discarded(redirection: str) -> None:
     """Discarded or merged output names no file: the I9 guard and `is_read_only` share it."""
@@ -153,3 +153,18 @@ def test_a_redirection_to_a_file_is_kept(redirection: str) -> None:
     """A redirection that writes a file stays, `/dev/null` only as a whole word."""
     command = f"npm test {redirection}"
     assert discard_harmless_redirections(command).split() == command.split()
+
+
+def test_a_descriptor_number_is_only_a_whole_word() -> None:
+    """In `report2>/dev/null` the `2` is the file's: only `>/dev/null` is discarded."""
+    assert discard_harmless_redirections("rm report2>/dev/null").split() == ["rm", "report2"]
+    assert discard_harmless_redirections("ls out1>&2").split() == ["ls", "out1"]
+
+
+def test_powershell_keeps_dev_null_as_the_file_it_is() -> None:
+    """PowerShell writes `>/dev/null` to `\\dev\\null` on the current drive; it merges
+    descriptors like a POSIX shell."""
+    command = "Write-Output x >/dev/null 2>&1"
+    assert discard_harmless_redirections(command, powershell=True).split() == [
+        "Write-Output", "x", ">/dev/null"]
+    assert not is_read_only("ls x >/dev/null", powershell=True)

@@ -13,7 +13,10 @@ GitHub pre-releases.
   naming none was denied, for example a test run on a code repository
   (`npm --prefix <clone> test -- --watch=false 2>&1`). Discarded or merged output now names
   nothing, on both hosts. The target of an output redirection is now always checked as a
-  path, outside quotes, so `<command> > new.md` run from the workspace is denied as well.
+  path, outside quotes, so `<command> > new.md` run from the workspace is denied as well,
+  and so are a redirection attached to a word (`echo ok>new.md`) and a target opening with
+  `-`. A descriptor number is a whole word (`rm report2>/dev/null` checks `report2`),
+  `2>& 1` and `2>&-` name nothing, and in PowerShell `/dev/null` is an ordinary path.
 
 ## v1.0.0-alpha.5
 

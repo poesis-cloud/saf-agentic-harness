@@ -192,14 +192,39 @@ _OUTPUT_REDIRECTION = re.compile(r"^(?:\d+|&)?>(?:>|&|\|)?")
 _GIT_REVISION_PATH = re.compile(r"^(?![A-Za-z]:)[^:/\\$]+:(?!//)(?P<path>.+)$")
 
 
-def _quote_after(token: str, quote: str) -> str:
-    """The quote still open after `token`, given the one open before it (`""` for none)."""
-    for char in token:
-        if quote:
+def _cut_redirections(token: str, quote: str, escape: str) -> tuple[list[tuple[str, bool]], str]:
+    """Cut a whitespace token before each unquoted output redirection, given the quote open
+    before it: `ok>x.md` is `ok` then `>x.md`, `report2>x` is `report2` then `>x`, and
+    `2>x`, `&>x`, `>>x` stay whole (a descriptor counts only as a whole word). Answers the
+    pieces, each with whether it is a redirection, and the quote still open after it."""
+    pieces: list[tuple[str, bool]] = []
+    start, redirection, escaped, after_operator = 0, False, False, -1
+    for index, char in enumerate(token):
+        if escaped:
+            escaped = False
+        elif char == escape and quote != "'":
+            escaped = True
+        elif quote:
             quote = "" if char == quote else quote
         elif char in "'\"":
             quote = char
-    return quote
+        elif char == ">" and index == after_operator:
+            after_operator = -1  # `>>`: one operator
+        elif char == ">":
+            after_operator = index + 1
+            prefix = token[start:index]
+            if not redirection and (prefix.isdigit() or prefix == "&"):
+                cut = start
+            elif prefix.endswith("&"):
+                cut = index - 1
+            else:
+                cut = index
+            if cut > start:
+                pieces.append((token[start:cut], redirection))
+            start, redirection = cut, True
+    if start < len(token) or not pieces:
+        pieces.append((token[start:], redirection))
+    return pieces, quote
 
 
 # The deny reason is the ONLY preToolUse field the runtime shows the agent, so it carries the
@@ -761,7 +786,9 @@ class Adapter:
             command = self._binding.probe(call.args, self._binding.mediated_command_keys)
             if not isinstance(command, str):
                 return None
-            reads = self._host.read_only_shell and is_read_only(command)
+            reads = self._host.read_only_shell and is_read_only(
+                command, powershell=self._invocation.windows
+            )
             if hook.cwd and self._writes_workspace(hook.cwd, None) and not reads:
                 # Run inside the workspace, any bare name (`> new.md`, `touch x`) writes it.
                 return f"shell command run in the workspace denied: {remedy}"
@@ -933,7 +960,8 @@ class Adapter:
         if self._binding.is_guarded_shell_tool(call.name):
             offending = self._find_guarded_path(command, hook.cwd)
             if offending is not None and not (
-                self._host.read_only_shell and is_read_only(command)
+                self._host.read_only_shell
+                and is_read_only(command, powershell=self._invocation.windows)
             ):
                 return (
                     f"shell command references the governed workspace path '{offending}': "
@@ -1103,34 +1131,47 @@ class Adapter:
         when `cwd` is inside it.
 
         A redirection is not a path: discarded or merged output (`2>&1`, `2>/dev/null`)
-        names nothing, and the target of an output redirection (`>x`, `2>>x`, or the token
-        after a lone `>`) is always a path, a bare new name included. A `>` within quotes
-        (`--format='%h > %s'`) is no redirection.
+        names nothing, and the target of an output redirection (`>x`, `ok>x`, `2>>x`, or the
+        token after a lone `>`) is always a path, a bare new name or a leading `-` included.
+        A `>` within quotes (`--format='%h > %s'`) is no redirection. In PowerShell,
+        `/dev/null` is a file like any other.
         """
+        powershell = self._invocation.windows
+        escape = "`" if powershell else "\\"
         pathspecs_only = redirected = False
         quote = ""
-        for token in discard_harmless_redirections(command).split():
-            unquoted = not quote
-            quote = _quote_after(token, quote)
-            operator = _OUTPUT_REDIRECTION.match(token) if unquoted else None
-            if operator is not None:
-                target = token[operator.end():].strip(_TOKEN_TRIM)
-                if target and self._names_guarded_path(target, cwd, True):
-                    return target
-                redirected = not target
-                continue
-            candidate = token.strip(_TOKEN_TRIM)
-            if not candidate:
-                if any(separator in token for separator in ";|&"):
-                    pathspecs_only = redirected = False
-                continue
-            if candidate == "--":
-                pathspecs_only = True
-                continue
-            if self._names_guarded_path(candidate, cwd, pathspecs_only or redirected):
-                return candidate
-            redirected = False
+        for token in discard_harmless_redirections(command, powershell).split():
+            pieces, quote = _cut_redirections(token, quote, escape)
+            for piece, redirection in pieces:
+                if redirection:
+                    operator = _OUTPUT_REDIRECTION.match(piece)
+                    target = piece[operator.end() if operator else 0 :].strip(_TOKEN_TRIM)
+                    if target and self._names_redirection_target(target, cwd):
+                        return target
+                    redirected = not target
+                    continue
+                candidate = piece.strip(_TOKEN_TRIM)
+                if not candidate:
+                    if any(separator in piece for separator in ";|&"):
+                        pathspecs_only = redirected = False
+                    continue
+                if redirected:
+                    redirected = False
+                    if self._names_redirection_target(candidate, cwd):
+                        return candidate
+                    continue
+                if candidate == "--":
+                    pathspecs_only = True
+                    continue
+                if self._names_guarded_path(candidate, cwd, pathspecs_only):
+                    return candidate
         return None
+
+    def _names_redirection_target(self, target: str, cwd: str | None) -> bool:
+        """A redirection's target is a file: a path, never an option or an object name."""
+        return self._names_by_text(target) or self._names_by_resolution(
+            target, cwd, True, operand=True
+        )
 
     def _names_guarded_path(self, candidate: str, cwd: str | None, pathspec: bool) -> bool:
         references = [(candidate, cwd, pathspec)]
@@ -1167,8 +1208,12 @@ class Adapter:
         workspace = self._workspace_dir.replace("\\", "/").rstrip("/").lower()
         return bool(workspace) and reference.replace("\\", "/").lower().startswith(workspace)
 
-    def _names_by_resolution(self, reference: str, anchor: str | None, explicit: bool) -> bool:
-        if not anchor or not reference or reference[0] in "-$~" or "://" in reference:
+    def _names_by_resolution(
+        self, reference: str, anchor: str | None, explicit: bool, operand: bool = False
+    ) -> bool:
+        """`operand`: `reference` cannot be an option, so a leading `-` is a file's."""
+        unresolved = "$~" if operand else "-$~"
+        if not anchor or not reference or reference[0] in unresolved or "://" in reference:
             return False
         if not (
             explicit

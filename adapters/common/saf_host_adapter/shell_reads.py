@@ -53,25 +53,38 @@ _GIT_READERS = frozenset({
 _GIT_EXECUTING = ("--ext-diff", "--textconv", "--filters", "--output", "--exec-path",
                   "--config-env", "--upload-pack", "--receive-pack")
 _OPERATORS = frozenset({";", "&&", "||", "|"})
-# `2>/dev/null`, `>/dev/null`, `&>/dev/null`, `2>&1`, `>&2`: discarded or merged output.
-# `/dev/null` only as a whole word: `2>/dev/null/../x` names a file.
-_HARMLESS_REDIRECTIONS = re.compile(
-    r"(?:\d*|&)>>?\s*/dev/null(?![^\s;&|)])|\d*>&\d+(?![^\s;&|)])"
-)
+# Discarded or merged output. A descriptor number counts only as a whole word: in
+# `report2>/dev/null` the `2` is the file's, and only `>/dev/null` is discarded.
+_DESCRIPTOR = r"(?:(?<![^\s;&|()])\d+)"
+# `2>&1`, `>&2`, `2>& 1`, `2>&-`: merged or closed, any shell.
+_MERGED = rf"{_DESCRIPTOR}?>&\s*(?:\d+|-)(?![^\s;&|)])"
+# `2>/dev/null`, `>/dev/null`, `&>/dev/null`: discarded, POSIX only (PowerShell writes a file
+# `\dev\null` on the current drive). `/dev/null` only as a whole word: `2>/dev/null/../x`
+# names a file.
+_DISCARDED = rf"(?:{_DESCRIPTOR}|&)?>>?\s*/dev/null(?![^\s;&|)])"
+_HARMLESS_REDIRECTIONS = {
+    False: re.compile(f"{_DISCARDED}|{_MERGED}"),
+    True: re.compile(_MERGED),
+}
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
-def discard_harmless_redirections(command: str) -> str:
+def discard_harmless_redirections(command: str, powershell: bool = False) -> str:
     """`command` without its discarded or merged output (`2>&1`, `2>/dev/null`…): they name
-    no file, for this check and for the I9 guard alike. A redirection to a file stays."""
-    return _HARMLESS_REDIRECTIONS.sub(" ", command)
+    no file, for this check and for the I9 guard alike. A redirection to a file stays, and
+    so does `/dev/null` in PowerShell, where it is a file."""
+    return _HARMLESS_REDIRECTIONS[powershell].sub(" ", command)
 
 
-def is_read_only(command: str, which: Callable[[str], str | None] = shutil.which) -> bool:
+def is_read_only(
+    command: str,
+    which: Callable[[str], str | None] = shutil.which,
+    powershell: bool = False,
+) -> bool:
     """Whether every part of `command` only reads (see the module docstring)."""
     if any(marker in command for marker in ("$(", "`", "<(", ">(", "<<")) or _expands(command):
         return False
-    stripped = discard_harmless_redirections(command)
+    stripped = discard_harmless_redirections(command, powershell)
     lexer = shlex.shlex(stripped.replace("\n", " ; "), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""

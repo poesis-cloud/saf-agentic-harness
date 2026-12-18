@@ -887,6 +887,10 @@ def _shell_from_the_workspace(command: str) -> dict:
         "npm --prefix /home/user/front test -- --watch=false &>/dev/null",
         "node -e 'console.log(1 > 0)'",
         'node -e "console.log(2 >= 1)" 2>&1',
+        "npm --prefix /home/user/front test 2>& 1 | tail -15",
+        "npm --prefix /home/user/front test 2>&-",
+        "git -C /home/user/front log --format='%h>%s' -3",
+        "echo a\\>b",
     ],
 )
 def test_a_discarded_or_merged_output_names_no_workspace_path(rig: Rig, command: str) -> None:
@@ -905,6 +909,12 @@ def test_a_discarded_or_merged_output_names_no_workspace_path(rig: Rig, command:
         "npm --prefix /home/user/front test -- --watch=false &>log.txt",
         "npm --prefix /home/user/front test 2>notes/log.txt",
         "npm --prefix /home/user/front test 2>/dev/null/../../workspace/log.txt",
+        "echo ok>attached.md",
+        "echo ok>>attached.md",
+        "npm --prefix /home/user/front test&>log.txt",
+        "echo ok > -log.txt",
+        "echo ok>-log.txt",
+        "echo ok 2>& log.txt",
     ],
 )
 def test_a_redirection_into_the_workspace_is_denied(rig: Rig, command: str) -> None:
@@ -913,3 +923,37 @@ def test_a_redirection_into_the_workspace_is_denied(rig: Rig, command: str) -> N
     rig.open_turn()
     reason = _deny_reason(rig.fire(_shell_from_the_workspace(command)))
     assert "references the governed workspace path" in reason
+
+
+def test_a_digit_ending_a_file_name_is_no_descriptor(tmp_path: Path, binding) -> None:
+    """`rm report2>/dev/null` deletes `report2`: the `2` is the file's, so the guard checks
+    `report2`, which exists in the workspace, not `report`."""
+    from claude_rig import PYTHON, Adapter, ContextRenderer, FakeRunner, HarnessInvocation, SessionTracker
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "report2").write_text("x", encoding="utf-8")
+    tracker, runner = SessionTracker(tmp_path / "state"), FakeRunner()
+    adapter = Adapter(
+        binding=binding,
+        tracker=tracker,
+        context_renderer=ContextRenderer(tmp_path, tmp_path),
+        runner=runner,
+        workspace_dir=str(workspace),
+        invocation=HarnessInvocation(
+            python=PYTHON, harness=HARNESS, windows=False, framework_dir=str(tmp_path),
+            workspace_dir=str(workspace),
+        ),
+        diagnostic=lambda _: None,
+        make_folders=lambda root, parts: None,
+        harness_version="1.0.0a3",
+    )
+    rig = Rig(adapter, runner, tracker, binding, [])
+    rig.open_turn()
+
+    def shell(command: str) -> dict:
+        return {**main_thread("PreToolUse", tool_name="Bash", tool_use_id="toolu_digit",
+                              tool_input={"command": command}), "cwd": str(workspace)}
+
+    assert "'report2'" in _deny_reason(rig.fire(shell("rm report2>/dev/null")))
+    assert rig.fire(shell("rm scratch2>/dev/null")) is None
