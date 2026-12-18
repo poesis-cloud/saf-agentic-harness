@@ -959,7 +959,9 @@ def test_a_redirection_into_the_workspace_is_denied(rig: Rig, command: str) -> N
     assert "references the governed workspace path" in reason
 
 
-def _rig_over(tmp_path: Path, binding, files: tuple[str, ...]) -> tuple[Rig, Path]:
+def _rig_over(
+    tmp_path: Path, binding, files: tuple[str, ...], harness: str = HARNESS
+) -> tuple[Rig, Path]:
     """A rig whose workspace is a real folder holding `files`, its turn open."""
     from claude_rig import PYTHON, Adapter, ContextRenderer, FakeRunner, HarnessInvocation, SessionTracker
 
@@ -975,7 +977,7 @@ def _rig_over(tmp_path: Path, binding, files: tuple[str, ...]) -> tuple[Rig, Pat
         runner=runner,
         workspace_dir=str(workspace),
         invocation=HarnessInvocation(
-            python=PYTHON, harness=HARNESS, windows=False, framework_dir=str(tmp_path),
+            python=PYTHON, harness=harness, windows=False, framework_dir=str(tmp_path),
             workspace_dir=str(workspace),
         ),
         diagnostic=lambda _: None,
@@ -985,6 +987,19 @@ def _rig_over(tmp_path: Path, binding, files: tuple[str, ...]) -> tuple[Rig, Pat
     rig = Rig(adapter, runner, tracker, binding, [])
     rig.open_turn()
     return rig, workspace
+
+
+def test_a_windows_harness_path_still_runs_from_a_posix_shell(tmp_path: Path, binding) -> None:
+    """CI on Windows, #71: Claude Code there runs Git Bash, and its harness command names
+    `D:\\…\\harness.py`. The guard's own quote removal must not be the one the harness
+    command is read with: it dropped the backslashes, and the entry point was refused."""
+    harness = "D:\\a\\plugin\\harness.py"
+    rig, _ = _rig_over(tmp_path, binding, (), harness=harness)
+    request = main_thread("PreToolUse", tool_name="Bash", tool_use_id="r", tool_input={
+        "command": f"python3 {harness} resolve-step --workflow-slug strategic-themes",
+        "description": "resolve"})
+    reason = _specific(rig.fire(request))["permissionDecisionReason"]
+    assert reason.startswith(f"{HARNESS_RESULT} (resolve-step)"), reason
 
 
 def _shell_in(folder: Path, command: str) -> dict:

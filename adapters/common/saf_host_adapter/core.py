@@ -40,7 +40,8 @@ from .payload import HookInput, MalformedPayloadError, ToolCall, sanitize_identi
 from .reports import ContextRenderer, describe_report, read_status
 from .runner import CommandRunner, HarnessCommandError
 from .shell_reads import is_read_only
-from .shell_words import shell_words, unquote
+from .shell_words import shell_words
+from .shell_words import unquote as shell_unquote
 from .tracker import (
     STEP_ORIGIN,
     TURN_ORIGIN,
@@ -1173,7 +1174,7 @@ class Adapter:
             # A quoted or escaped name is one operand (`rm 'quarterly report'`): it counts
             # whole, after quote removal, besides each part of it.
             quoted = any(mark in text for mark in ("'", '"', "`" if powershell else "\\"))
-            whole = unquote(text.strip(_ENCLOSING), powershell) if quoted else ""
+            whole = shell_unquote(text.strip(_ENCLOSING), powershell) if quoted else ""
             if whole and self._names_operand(whole, cwd):
                 return whole
             # A quoted word may hold several (`sh -c "rm workspace/x"`): each counts.
@@ -1195,7 +1196,7 @@ class Adapter:
         (`>&"1>"` writes `1>`), when it names a guarded path; None when it names none or
         writes no file (`2>&1`, `>/dev/null`)."""
         powershell = self._invocation.windows
-        target = unquote(written.strip(_ENCLOSING), powershell)
+        target = shell_unquote(written.strip(_ENCLOSING), powershell)
         if not target or _discards(operator, target, powershell):
             return None
         return target if self._names_redirection_target(target, cwd) else None
