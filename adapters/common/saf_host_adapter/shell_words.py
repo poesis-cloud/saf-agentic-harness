@@ -120,9 +120,9 @@ class _Reader:
     def _command_char(self, index: int) -> int:
         text, char = self.text, self.text[index]
         if char == self.escape:
-            if text.startswith("\n", index + 1):  # a line continuation
-                self._end_word(index)
-                self.word_start = index + 2
+            if text.startswith("\n", index + 1):  # a line continuation joins, as in `re\<LF>port`
+                if self.start is None:
+                    self.word_start = index + 2
                 return index + 2
             self._begin(index)
             return index + 2
@@ -300,7 +300,8 @@ def _unquote(word: str) -> str:
     while index < len(word):
         char = word[index]
         if char == "\\" and index + 1 < len(word):
-            out.append(word[index + 1])
+            if word[index + 1] != "\n":  # a line continuation is removed whole
+                out.append(word[index + 1])
             index += 2
         elif word.startswith("$'", index):
             index += 2
@@ -343,7 +344,8 @@ def unquote(word: str, powershell: bool = False) -> str:
     while index < len(word):
         char = word[index]
         if char == "`" and quote != "'" and index + 1 < len(word):
-            out.append(word[index + 1])
+            if word[index + 1] != "\n":  # a line continuation is removed whole
+                out.append(word[index + 1])
             index += 2
             continue
         if quote and char == quote:

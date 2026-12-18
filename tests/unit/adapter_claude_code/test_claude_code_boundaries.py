@@ -1018,7 +1018,8 @@ def test_a_quoted_name_is_never_cut_by_an_operator_inside_it(
 @pytest.mark.parametrize(
     "command",
     ["rm 'quarterly report'>/dev/null", "rm 'quarterly report'", "rm quarterly\\ report",
-     'rm "quarterly report" 2>&1'],
+     'rm "quarterly report" 2>&1', 'rm quarterly" "report>/dev/null',
+     "rm quarterly\\ re\\\nport>/dev/null"],
 )
 def test_a_quoted_operand_counts_whole(tmp_path: Path, binding, command: str) -> None:
     """Fourth review of #71: a quoted name with a blank is one operand. Its parts,
@@ -1027,6 +1028,14 @@ def test_a_quoted_operand_counts_whole(tmp_path: Path, binding, command: str) ->
     assert "'quarterly report'" in _deny_reason(rig.fire(_shell_in(workspace, command)))
     if "\\" not in command:  # a part ending in `\` reads as a path, as it did on main
         assert rig.fire(_shell_in(workspace, command.replace("quarterly", "yearly"))) is None
+
+
+@pytest.mark.parametrize("command", ["rm re\\\nport>/dev/null", "rm re\\\nport"])
+def test_a_line_continuation_joins_the_word(tmp_path: Path, binding, command: str) -> None:
+    """Fifth review of #71: bash joins `re\\<LF>port` into `report`, which main denied.
+    The reader had split it into `re` and `port`, two names that do not exist."""
+    rig, workspace = _rig_over(tmp_path, binding, ("report",))
+    assert "'report'" in _deny_reason(rig.fire(_shell_in(workspace, command)))
 
 
 def test_a_control_operator_ends_the_operand_before_it(tmp_path: Path, binding) -> None:

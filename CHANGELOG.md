@@ -30,7 +30,8 @@ GitHub pre-releases.
   `<<$'EOF'`). A substitution inside `[[ … ]]` keeps its redirections checked.
 - **Quote removal as the shell does it.** A redirection target is classified after quote
   removal, so `>&"1>"` is the file `1>`, not descriptor 1. A quoted or escaped operand also
-  counts whole: `rm 'quarterly report'` names the file `quarterly report`.
+  counts whole: `rm 'quarterly report'` names the file `quarterly report`. A line
+  continuation joins a word as bash does (`re\<newline>port` is `report`).
 
 ## v1.0.0-alpha.5
 

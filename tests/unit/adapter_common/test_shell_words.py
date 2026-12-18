@@ -59,6 +59,8 @@ def test_a_line_break_outside_quotes_ends_the_command() -> None:
     assert _texts("echo a\necho b") == ["echo", "a", None, "echo", "b"]
     assert _texts("echo 'a\nb'") == ["echo", "'a\nb'"]
     assert _texts("echo a \\\n  b") == ["echo", "a", "b"]
+    assert _texts("rm re\\\nport") == ["rm", "re\\\nport"]  # bash joins the two halves
+    assert unquote("re\\\nport") == "report"
 
 
 def test_a_here_document_body_holds_words_but_only_its_substitutions_redirect() -> None:
