@@ -12,10 +12,12 @@ GitHub pre-releases.
   guard took `2>&1` after `--` and `2>/dev/null` for workspace paths, so a command naming
   none was denied, for example a test run on a code repository
   (`npm --prefix <clone> test -- --watch=false 2>&1 | tail -15`). A redirection written as
-  a whole word that merges, closes or discards output (`2>&1`, `>&2`, `2>&-`, and in a
-  POSIX shell `2>/dev/null`, `&>/dev/null`, in PowerShell `2>$null`, `*>$null`, `*>&1`) is
-  now skipped; every other word is read as before, so the guard allows nothing more than
-  that. In PowerShell, `/dev/null` stays an ordinary path.
+  a whole word that merges, closes or discards output is now skipped: in a POSIX shell
+  `2>&1`, `>&2`, `2>&-`, `2>/dev/null`, `&>/dev/null`, in PowerShell `2>&1`, `*>&1`,
+  `2>$null`, `*>$null`, with a one-digit descriptor or stream. Every other word is read as
+  before, and a command with a quote, an escape, a parameter expansion, a here-document or
+  an unusual blank is read wholly as before, so the guard allows nothing more than that.
+  In PowerShell, `/dev/null` stays an ordinary path.
 
 ## v1.0.0-alpha.5
 

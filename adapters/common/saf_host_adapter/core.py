@@ -188,11 +188,20 @@ _TOKEN_TRIM = "'\"();|&<>`"
 # (`$env:TEMP`) or a URL.
 _GIT_REVISION_PATH = re.compile(r"^(?![A-Za-z]:)[^:/\\$]+:(?!//)(?P<path>.+)$")
 # Merged, closed or discarded output written as a whole word names no path (#70): `2>&1`,
-# `>&2`, `2>&-`; `2>/dev/null`, `&>/dev/null` in a POSIX shell; `2>$null`, `*>$null`,
-# `*>&1` in PowerShell, where `*` is no glob.
+# `>&2`, `2>&-`, `2>/dev/null`, `&>/dev/null` in a POSIX shell; `2>$null`, `*>$null`, `2>&1`,
+# `*>&1` in PowerShell, where `*` is no glob. One digit only: bash reads `99999999999>x` as a
+# word, and PowerShell has the streams 1 to 6 and merges only into 1 (`7>$null` is `7`).
 _HARMLESS_REDIRECTION = {
-    False: re.compile(r"[0-9]*>&(?:[0-9]+|-)|(?:[0-9]*|&)>>?/dev/null"),
-    True: re.compile(r"(?:[0-9]*|\*)>&(?:[0-9]+|-)|(?:[0-9]*|\*)>>?\$null", re.IGNORECASE),
+    False: re.compile(r"[0-9]?>&(?:[0-9]|-)|(?:[0-9]|&)?>>?/dev/null"),
+    True: re.compile(r"(?:[1-6]|\*)>&1|(?:[1-6]|\*)?>>?\$null", re.IGNORECASE),
+}
+# What makes a word's bounds unsure to `str.split()`: a quote, an escape, a parameter
+# expansion or a here-document (`rm -- " 2>&1 "`, `rm -- ${x:- 2>&1 }`), or a blank the shell
+# does not split on (`\u00a0`, `\r`). Then no redirection is dropped: the command is read as
+# before.
+_UNSURE_WORDS = {
+    False: re.compile(r"['\"\\]|\$\{|<<|[^\S \t\n]"),
+    True: re.compile(r"['\"`\u2018\u2019\u201c\u201d]|\$\{|[^\S \t\n]"),
 }
 
 # The deny reason is the ONLY preToolUse field the runtime shows the agent, so it carries the
@@ -1094,12 +1103,14 @@ class Adapter:
         it has a separator or a leading `.`, when it exists, or when it follows `--`. A git
         `<rev>:<path>` object name counts as a path from the repository root: the workspace
         when `cwd` is inside it. A whole-word redirection that merges, closes or discards
-        output (`2>&1`, `2>/dev/null`, `2>$null` in PowerShell) is no token.
+        output (`2>&1`, `2>/dev/null`, `2>$null` in PowerShell) is no token, unless a quote, an
+        escape, an expansion, a here-document or an unusual blank makes the words unsure.
         """
         pathspecs_only = False
-        harmless = _HARMLESS_REDIRECTION[self._invocation.windows]
+        windows = self._invocation.windows
+        harmless = None if _UNSURE_WORDS[windows].search(command) else _HARMLESS_REDIRECTION[windows]
         for token in command.split():
-            if harmless.fullmatch(token):
+            if harmless is not None and harmless.fullmatch(token):
                 continue
             candidate = token.strip(_TOKEN_TRIM)
             if not candidate:

@@ -935,12 +935,19 @@ def test_merged_or_discarded_output_names_no_workspace_path(
         "rm '2>/dev/null'",  # quoted: a name
         "rm -- *>&1",  # `*` is a glob in bash
         "rm -- 2>&1x",
+        "rm -- 99999999999999999999>/dev/null",  # too large a number: bash reads a word
+        'rm -- " 2>&1 "',  # review of #72: quoted, the name ` 2>&1 `
+        "rm ${x:- 2>/dev/null }",  # an expansion's text, split into a path
+        "xargs rm <<EOF\n2>/dev/null\nEOF",  # a here-document line, a path for xargs
+        "rm report\u00a02>/dev/null",  # bash does not split on U+00A0: `report\u00a02`
+        "rm -- 2\\>\\&1",  # escaped: the name `2>&1`
     ],
 )
 def test_only_a_whole_harmless_redirection_is_dropped(
     tmp_path: Path, binding, command: str
 ) -> None:
-    """Issue #70: the guard drops a merged or discarded output only as a whole word; any
-    other token is read as before."""
+    """Issue #70: the guard drops a merged or discarded output only as a whole word, and
+    only when the words are sure: with a quote, an escape, an expansion, a here-document or
+    a blank the shell does not split on, every token is read as before."""
     fire = _shell_from_a_workspace(tmp_path, binding, ("report2",))
     assert "governed workspace path" in _deny_reason(fire(command))
