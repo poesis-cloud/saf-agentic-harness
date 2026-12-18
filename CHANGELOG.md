@@ -23,6 +23,11 @@ GitHub pre-releases.
   quotes are checked. Quoted text is never cut by a redirection found inside it, and
   `2>&1>/dev/null` counts as read-only. A string comparison in `[[ … ]]` and a process
   substitution (`> >(cat)`) are no longer taken for files.
+- **Control operators, arithmetic and here-document delimiters.** `;`, `&&`, `||`, `|` and
+  `&` end the word before them (`rm report;echo>/dev/null` names `report`). A `>` or `<<` in
+  bash arithmetic (`$((2 > 1))`, `$((1 << 2))`) is neither a redirection nor a
+  here-document. A here-document delimiter is read after quote removal (`<<"E'OF"`,
+  `<<$'EOF'`). A substitution inside `[[ … ]]` keeps its redirections checked.
 
 ## v1.0.0-alpha.5
 

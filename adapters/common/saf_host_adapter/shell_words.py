@@ -42,7 +42,11 @@ _POSIX_WORD_STARTS = frozenset(";&|()<>")
 _POWERSHELL_WORD_STARTS = frozenset(";&|(){}<>")
 _BLANKS = frozenset(" \t\r\f\v")
 _DESCRIPTOR = re.compile(r"[0-9]+")
-_HEREDOC = re.compile(r"<<(?!<)(-?)[ \t]*((?:[^\s;&|<>()'\"\\]|\\.|'[^']*'|\"[^\"]*\")+)")
+_HEREDOC = re.compile(
+    r"<<(?!<)(-?)[ \t]*((?:\$'(?:[^'\\]|\\.)*'|[^\s;&|<>()'\"\\]|\\.|'[^']*'|\"(?:[^\"\\]|\\.)*\")+)"
+)
+_CONTROL = re.compile(r";;&|;;|;&|&&|\|\||\|&|[;&|]")
+_ANSI_ESCAPES = {"n": "\n", "t": "\t", "\\": "\\", "'": "'", '"': '"'}
 _COMMAND_CONTEXTS = frozenset({"", "$(", "(", "`"})
 
 
@@ -60,6 +64,7 @@ class _Reader:
         self.word_start = 0  # where `#` would open a comment
         self.last_plain = -1  # the last character read as itself, unescaped
         self.heredocs: list[tuple[str, bool, bool]] = []  # delimiter, quoted, tabs stripped
+        self.arithmetic_ends: list[int] = []  # just past the `))` of each open `((`
 
     def read(self) -> list[Word | None]:
         index, length = 0, len(self.text)
@@ -88,7 +93,12 @@ class _Reader:
             if char == "'":
                 self.stack.pop()
             return index + 1
-        # `"`, `@"` (PowerShell) and `<<` (an unquoted here-document body): substitutions run.
+        if context == "((" and index == self.arithmetic_ends[-1] - 2:
+            self.stack.pop()
+            self.arithmetic_ends.pop()
+            return index + 2
+        # `"`, `@"` (PowerShell), `<<` (an unquoted here-document body) and `((` (arithmetic,
+        # where no operator is one of the shell's): only their substitutions run.
         if char == self.escape:
             return index + 2
         closing = {'"': '"', '@"': '\n"@'}.get(context)
@@ -132,6 +142,12 @@ class _Reader:
             self._end_word(index)
             newline = text.find("\n", index)
             return len(text) if newline < 0 else newline
+        if char in ";&|" and not self._in_redirection(index):  # a control operator: a word
+            self._end_word(index)
+            operator = _CONTROL.match(text, index).group()
+            self.words.append(Word(operator, False))
+            self.word_start = index + len(operator)
+            return index + len(operator)
         self._begin(index)
         if char in "'\"":
             return self._open_quote(index)
@@ -141,6 +157,15 @@ class _Reader:
             else:
                 self.stack.append("`")
             return index + 1
+        if not self.powershell and (
+            text.startswith("$((", index) or (text.startswith("((", index) and index == self.word_start)
+        ):
+            opening = index + (3 if char == "$" else 2)
+            end = _arithmetic_end(text, opening)
+            if end is not None:
+                self.stack.append("((")
+                self.arithmetic_ends.append(end)
+                return opening
         if char == "$" and text.startswith("$(", index):
             self.stack.append("$(")
             self.word_start = index + 2
@@ -154,15 +179,20 @@ class _Reader:
             if heredoc is not None:
                 delimiter = heredoc.group(2)
                 quoted = any(mark in delimiter for mark in "'\"\\")
-                self.heredocs.append(
-                    (re.sub(r"\\(.)|['\"]", r"\1", delimiter), quoted, bool(heredoc.group(1)))
-                )
+                self.heredocs.append((_unquote(delimiter), quoted, bool(heredoc.group(1))))
         elif char == ">" and not (not self.powershell and text.startswith("(", index + 1)):
             self._cut_before_operator(index)
         if char in self.word_starts:
             self.word_start = index + 1
         self.last_plain = index
         return index + 1
+
+    def _in_redirection(self, index: int) -> bool:
+        """Whether the `&` or `|` at `index` belongs to a redirection (`&>`, `>&`, `>|`)."""
+        char = self.text[index]
+        return (char == "&" and self.text.startswith(">", index + 1)) or (
+            char in "&|" and index == self.operator_end
+        )
 
     def _open_quote(self, index: int) -> int:
         text, char = self.text, self.text[index]
@@ -240,6 +270,68 @@ class _Reader:
         if self.start is not None and index > self.start:
             self.words.append(Word(self.text[self.start:index], self.redirection))
         self.start, self.redirection = None, False
+
+
+def _arithmetic_end(text: str, start: int) -> int | None:
+    """Where the arithmetic opened by `((` or `$((` before `start` ends, just past its `))`,
+    or None when bash reads it otherwise: `((echo hi) > x)` is a subshell in a subshell, and
+    writes x. Anything quoted or escaped in it is not taken for arithmetic either."""
+    depth = 0
+    for index in range(start, len(text)):
+        char = text[index]
+        if char in "'\"`\\\n":
+            return None
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            if depth:
+                depth -= 1
+            elif text.startswith("))", index):
+                return index + 2
+            else:
+                return None
+    return None
+
+
+def _unquote(word: str) -> str:
+    """A here-document delimiter after the shell's quote removal: `"E'OF"` is `E'OF`,
+    `$'EOF'` and `\\EOF` are `EOF`."""
+    out, index = [], 0
+    while index < len(word):
+        char = word[index]
+        if char == "\\" and index + 1 < len(word):
+            out.append(word[index + 1])
+            index += 2
+        elif word.startswith("$'", index):
+            index += 2
+            while index < len(word) and word[index] != "'":
+                if word[index] == "\\" and index + 1 < len(word):
+                    escaped = word[index + 1]
+                    out.append(_ANSI_ESCAPES.get(escaped, "\\" + escaped))
+                    index += 2
+                else:
+                    out.append(word[index])
+                    index += 1
+            index += 1
+        elif char == "'":
+            end = word.find("'", index + 1)
+            end = len(word) if end < 0 else end
+            out.append(word[index + 1 : end])
+            index = end + 1
+        elif char == '"' or word.startswith('$"', index):
+            index += 2 if char == "$" else 1
+            while index < len(word) and word[index] != '"':
+                if word[index] == "\\" and word[index + 1 : index + 2] in ("$", "`", '"', "\\"):
+                    out.append(word[index + 1])
+                    index += 2
+                else:
+                    out.append(word[index])
+                    index += 1
+            index += 1
+        else:
+            out.append(char)
+            index += 1
+    return "".join(out)
 
 
 def shell_words(command: str, powershell: bool = False) -> list[Word | None]:

@@ -111,3 +111,50 @@ def test_the_mask_hides_what_is_quoted_or_escaped_and_keeps_the_length() -> None
     assert masked.replace("\0", "") == "rm  xy $  e"
     masked = mask_quoted("Write-Output 'it''s' a`>b", powershell=True)
     assert masked.replace("\0", "") == "Write-Output  ab"
+
+
+def test_a_control_operator_is_a_word_of_its_own() -> None:
+    """Third review of #71: `rm report;echo>/dev/null` read `report;echo` as the operand,
+    so an existing `report` went unseen."""
+    assert _texts("rm report;echo>/dev/null") == ["rm", "report", ";", "echo", ">/dev/null"]
+    assert _texts("a&&b||c|d&e|&f;;g") == [
+        "a", "&&", "b", "||", "c", "|", "d", "&", "e", "|&", "f", ";;", "g"]
+    assert _texts("x&>y 2>&1;z >|w") == ["x", "&>y", "2>&1", ";", "z", ">|w"]
+
+
+@pytest.mark.parametrize(
+    "command", ["echo $((2 > 1))", "(( 2 > 1 ))", "for ((i=0; i>3; i++)); do :; done"]
+)
+def test_arithmetic_holds_no_redirection(command: str) -> None:
+    assert _redirections(command) == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo $((1 << 2))\necho ok > new.md",
+        "((echo hi) > new.md)",
+        'echo "$((echo hi) > new.md)"',
+        "echo $(( $(echo 1 > new.md) + 1 ))",
+    ],
+)
+def test_arithmetic_is_only_what_bash_reads_as_arithmetic(command: str) -> None:
+    """`<<` in `$((1 << 2))` opens no here-document, and `((echo hi) > x)` is two subshells,
+    as bash reads them; a substitution inside arithmetic still runs."""
+    assert _redirections(command)[-1] in (">", ">new.md")
+    assert "new.md" in [word.text.strip(")") for word in shell_words(command) if word]
+
+
+@pytest.mark.parametrize(
+    "delimiter, closing",
+    [('"E\'OF"', "E'OF"), ("$'EOF'", "EOF"), ("\\EOF", "EOF"), ('E"O"F', "EOF"), ("'E\"F'", 'E"F')],
+)
+def test_a_here_document_delimiter_is_read_after_quote_removal(delimiter: str, closing: str) -> None:
+    command = f"cat <<{delimiter}\nbody\n{closing}\necho changed >new.md"
+    assert _redirections(command) == [">new.md"]
+
+
+def test_powershell_separators_are_words_and_its_arithmetic_is_no_bash_arithmetic() -> None:
+    assert _texts("Remove-Item report;Write-Output x", powershell=True) == [
+        "Remove-Item", "report", ";", "Write-Output", "x"]
+    assert _redirections("Write-Output $((1) > 2)", powershell=True) == [">"]

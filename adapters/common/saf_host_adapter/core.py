@@ -1137,7 +1137,9 @@ class Adapter:
             leads = text in _COMMAND_SEPARATORS or (
                 command_position and text in _COMMAND_KEYWORDS
             )
-            if in_test and ("]]" in text or any(mark in text for mark in ";&|")):
+            # A test ends at `]]` or a separator; a substitution in it runs commands of its own,
+            # so the test's `>` comparisons end there too (`[[ $(echo ok > x.md) ]]` writes).
+            if in_test and any(mark in text for mark in ("]]", "$(", "`", ";", "&", "|")):
                 in_test = False
             elif command_position and text == "[[" and not powershell:
                 in_test = True
@@ -1145,25 +1147,29 @@ class Adapter:
             if redirection:
                 operator = _OUTPUT_REDIRECTION.match(text)
                 cut = operator.end() if operator else 1
-                target = text[cut:].strip(_TOKEN_TRIM)
-                if not target:
-                    pending = None if in_test and text == ">" else text[:cut]
+                if in_test and text[:cut] == ">":
+                    text = text[cut:]  # `[[ z > a ]]`, `[[ z>a ]]`: a string comparison
+                else:
+                    target = text[cut:].strip(_TOKEN_TRIM)
+                    if not target:
+                        pending = text[:cut]
+                        continue
+                    pending = None
+                    if not _discards(text[:cut], target, powershell) and (
+                        self._names_redirection_target(target, cwd)
+                    ):
+                        return target
                     continue
-                pending = None
-                if not _discards(text[:cut], target, powershell) and (
-                    self._names_redirection_target(target, cwd)
-                ):
-                    return target
-                continue
             candidate = text.strip(_TOKEN_TRIM)
-            if pending is not None:
+            if pending is not None and candidate:
                 operator_text, pending = pending, None
                 if powershell or not text.startswith((">(", "<(")):
-                    if candidate and not _discards(operator_text, candidate, powershell) and (
+                    if not _discards(operator_text, candidate, powershell) and (
                         self._names_redirection_target(candidate, cwd)
                     ):
                         return candidate
                     continue
+            pending = None
             # A quoted word may hold several (`sh -c "rm workspace/x"`): each counts.
             for part in text.split():
                 candidate = part.strip(_TOKEN_TRIM)

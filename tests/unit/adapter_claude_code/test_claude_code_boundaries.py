@@ -897,6 +897,10 @@ def _shell_from_the_workspace(command: str) -> dict:
         "echo ok > >(cat)",
         "echo ok # not > here.md",
         "cat <<'EOF'\n> a quoted > line\nEOF",
+        "[[ z>a ]] && echo later",
+        "echo $((2 > 1))",
+        "(( 2 > 1 )) && echo later",
+        "for ((i=0; i>3; i++)); do :; done",
     ],
 )
 def test_a_discarded_or_merged_output_names_no_workspace_path(rig: Rig, command: str) -> None:
@@ -932,6 +936,14 @@ def test_a_discarded_or_merged_output_names_no_workspace_path(rig: Rig, command:
         "echo then [[ z > new.md ]]",
         "[[ z > a ]]>new.md",
         "[[ z > a ]]&&echo ok > new.md",
+        "[[ $(echo ok > new.md) == '' ]]",
+        "[[ $(echo ok>new.md) == '' ]]",
+        "echo $((1 << 2))\necho ok > new.md",
+        "((echo hi) > new.md)",
+        'echo "$((echo hi) > new.md)"',
+        "echo $(( $(echo 1 > new.md) + 1 ))",
+        "cat <<\"E'OF\"\nbody\nE'OF\necho changed >new.md",
+        "cat <<$'EOF'\nbody\nEOF\necho changed >new.md",
     ],
 )
 def test_a_redirection_into_the_workspace_is_denied(rig: Rig, command: str) -> None:
@@ -989,6 +1001,14 @@ def test_a_quoted_name_is_never_cut_by_a_redirection_inside_it(tmp_path: Path, b
     rig, workspace = _rig_over(tmp_path, binding, ("report>&1;backup",))
     reason = _deny_reason(rig.fire(_shell_in(workspace, "rm 'report>&1;backup'")))
     assert "'report>&1;backup'" in reason
+
+
+def test_a_control_operator_ends_the_operand_before_it(tmp_path: Path, binding) -> None:
+    """Third review of #71: `rm report;echo>/dev/null` deletes `report`. Read as one word,
+    `report;echo` named no file; main had denied it, its `/` taken for a path."""
+    rig, workspace = _rig_over(tmp_path, binding, ("report",))
+    reason = _deny_reason(rig.fire(_shell_in(workspace, "rm report;echo>/dev/null")))
+    assert "'report'" in reason
 
 
 @pytest.mark.parametrize(

@@ -398,11 +398,15 @@ own permission flow still applies to what the harness lets through.
    - The guard reads the words as the shell does. Quoted or escaped text holds no operator
      (`rm 'report>&1;backup'` names one file). A comment (`#` opening a word, PowerShell
      `<# … #>`) holds no word, and a quote inside it opens nothing. An unquoted line break
-     ends a command. A here-document (`<<'EOF'`) or PowerShell here-string body holds no
-     redirection, but its words still count for the names they hold; the substitutions of
+     ends a command, and a control operator (`;`, `&&`, `||`, `|`, `&`) is a word of its own,
+     so `rm report;echo` names `report`. A here-document body (`<<'EOF'`, its delimiter read
+     after quote removal: `<<"E'OF"` ends at `E'OF`) or a PowerShell here-string body holds
+     no redirection, but its words still count for the names they hold; the substitutions of
      an unquoted body, and `$( … )` or backticks inside double quotes, are read as commands.
-     A `>` comparing strings in a bash `[[ … ]]` that opens a command, and the `>(` of a
-     process substitution, are no redirection.
+     A `>` comparing strings in a bash `[[ … ]]` that opens a command (up to a substitution
+     inside it), a `>` or `<<` in bash arithmetic (`$(( … ))`, `(( … ))`, only where bash reads
+     arithmetic: `((echo hi) > x)` is two subshells), and the `>(` of a process substitution
+     are no redirection.
 
 ### H5/H6 — postToolUse / postToolUseFailure
 
