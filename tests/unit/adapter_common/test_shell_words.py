@@ -85,6 +85,21 @@ def test_a_process_substitution_is_no_redirection() -> None:
     assert _redirections("echo ok 2>(cat)") == []
 
 
+def test_a_parameter_expansion_is_one_word_up_to_its_brace() -> None:
+    """Seventh review of #71: in `${UNSET:- #}` the `#` is the expansion's text, so the
+    `rm report` after it is no comment. Bash reads the quotes, nested expansions and
+    substitutions inside; `${x:->new.md}` writes nothing."""
+    assert _texts("echo ${UNSET:- #}; rm report>/dev/null") == [
+        "echo", "${UNSET:- #}", ";", "rm", "report", ">/dev/null"]
+    assert _texts("echo ${x:-'}'} #; rm report") == ["echo", "${x:-'}'}"]
+    assert _texts("echo ${x:-${y:-a b}}} ok") == ["echo", "${x:-${y:-a b}}}", "ok"]
+    assert _redirections("echo ${x:->new.md}") == []
+    assert _redirections("echo ${x:-$(echo ok >new.md)}") == [">new.md"]
+    assert _texts("echo ${x:-$'\\''} #") == ["echo", "${x:-$'\\''}"]
+    assert _texts("Write-Output ${a #b} ok", powershell=True) == [
+        "Write-Output", "${a #b}", "ok"]
+
+
 @pytest.mark.parametrize(
     "command",
     [

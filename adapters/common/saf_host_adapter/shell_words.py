@@ -14,6 +14,8 @@ because a quote state that leaks hides every redirection after it. This reader f
   PowerShell here-strings (`@'…'@`, `@"…"@`) alike;
 - command substitution: `$( … )` and backticks (POSIX), inside double quotes too, hold
   commands whose words are read like any other;
+- parameter expansion: `${ … }` is one word up to its `}`, where a blank, `#` or `>` is
+  text (`${UNSET:- #}` opens no comment); bash reads its quotes and substitutions;
 - attached operators: `ok>x.md` is the word `ok`, then the redirection `>x.md`; a
   descriptor counts only as a whole word (`2>x`), so in `report2>x` the `2` is the file's;
   the `)` closing a subshell or a substitution ends the word before it, so in
@@ -99,14 +101,24 @@ class _Reader:
             self.stack.pop()
             self.arithmetic_ends.pop()
             return index + 2
-        # `"`, `@"` (PowerShell), `<<` (an unquoted here-document body) and `((` (arithmetic,
-        # where no operator is one of the shell's): only their substitutions run.
+        # `"`, `@"` (PowerShell), `<<` (an unquoted here-document body), `((` (arithmetic,
+        # where no operator is one of the shell's) and `${` (a parameter expansion, whose
+        # blanks, `#` and `>` are its text): only their substitutions run.
         if char == self.escape:
             return index + 2
-        closing = {'"': '"', '@"': '\n"@'}.get(context)
+        closing = {'"': '"', '@"': '\n"@', "${": "}"}.get(context)
         if closing and text.startswith(closing, index):
             self.stack.pop()
             return index + len(closing)
+        if context == "${":
+            if self.powershell:  # `${…}` is a variable name
+                return index + 1
+            if char in "'\"":  # bash reads quotes in an expansion: `${x:-'}'}` is `}`
+                return self._open_quote(index)
+            if text.startswith("${", index):
+                self.stack.append("${")
+                return index + 2
+            self.last_plain = index  # a `$` before `'` opens `$'`
         if text.startswith("$(", index):
             self.stack.append("$(")
             self.word_start = index + 2
@@ -168,6 +180,9 @@ class _Reader:
                 self.stack.append("((")
                 self.arithmetic_ends.append(end)
                 return opening
+        if char == "$" and text.startswith("${", index):  # one word up to its `}`
+            self.stack.append("${")
+            return index + 2
         if char == "$" and text.startswith("$(", index):
             self.stack.append("$(")
             self.word_start = index + 2

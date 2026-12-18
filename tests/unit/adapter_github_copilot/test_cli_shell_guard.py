@@ -63,6 +63,8 @@ def _reason(rig: Rig, command: str, cwd: str) -> str | None:
         "$t = @'\ndon't\n'@\nWrite-Output changed > new.md",
         "Write-Output 'it''s' >new.md",
         'Write-Output "a`"b" >new.md',
+        "Write-Output changed >`\n new.md",
+        "Write-Output ${x #}; Remove-Item portfolio/x.md",
     ],
 )
 def test_a_relative_workspace_path_from_inside_the_workspace_is_denied(

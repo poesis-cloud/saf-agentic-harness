@@ -1061,6 +1061,29 @@ def test_a_control_operator_ends_the_operand_before_it(tmp_path: Path, binding) 
     assert "'report'" in reason
 
 
+@pytest.mark.parametrize("operator", [">", "2>", ">>"])
+def test_a_line_continuation_after_an_operator_leaves_the_target_to_come(
+    tmp_path: Path, binding, operator: str
+) -> None:
+    """Seventh review of #71: bash drops `\\<LF>`, so `echo changed >\\<LF> new.md` writes
+    new.md, which main denied. The continuation had been taken for the target."""
+    rig, workspace = _rig_over(tmp_path, binding, ())
+    command = f"echo changed {operator}\\\n new.md"
+    assert "'new.md'" in _deny_reason(rig.fire(_shell_in(workspace, command)))
+
+
+def test_a_hash_inside_a_parameter_expansion_opens_no_comment(
+    tmp_path: Path, binding
+) -> None:
+    """Seventh review of #71: `echo ${UNSET:- #}; rm report` deletes `report`, which main
+    denied; the `#` had been read as a comment. After the expansion, `#` opens one."""
+    rig, workspace = _rig_over(tmp_path, binding, ("report",))
+    command = "echo ${UNSET:- #}; rm report>/dev/null"
+    assert "'report'" in _deny_reason(rig.fire(_shell_in(workspace, command)))
+    assert rig.fire(_shell_in(workspace, "echo ${x:-'}'} #; rm report")) is None
+    assert rig.fire(_shell_in(workspace, "echo ${x:->new.md}")) is None
+
+
 @pytest.mark.parametrize(
     "command",
     [

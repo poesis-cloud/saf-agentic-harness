@@ -1155,7 +1155,9 @@ class Adapter:
                 if in_test and text[:cut] == ">":
                     text = text[cut:]  # `[[ z > a ]]`, `[[ z>a ]]`: a string comparison
                 else:
-                    if not text[cut:].strip(_ENCLOSING):
+                    # A line continuation is no target: `>\<LF> new.md` writes new.md.
+                    continuation = "`\n" if powershell else "\\\n"
+                    if not text[cut:].replace(continuation, "").strip(_ENCLOSING):
                         pending = text[:cut]
                         continue
                     pending = None
