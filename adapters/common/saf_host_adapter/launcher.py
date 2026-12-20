@@ -217,18 +217,20 @@ def parse_marker(text: str) -> dict[str, str]:
     """Read the marker's two slug properties (contracts/conf/workspace-marker.schema.json).
 
     `codeRepositories` (core spec, Terminology: attached code repository) is the core's: the
-    launcher skips its block, indented or `- ` lines, and the core validates the whole
-    marker at initialization. Any other indented line is refused.
+    launcher skips its block, the lines indented deeper than its key or starting with `-` at
+    its indentation, and the core validates the whole marker at initialization. Every other
+    line is read as before.
     """
     values: dict[str, str] = {}
-    in_core_block = False
+    block_indent: int | None = None  # the indentation of a core property's key, in its block
     for number, raw in enumerate(text.splitlines(), 1):
         stripped = raw.strip()
         if not stripped or stripped.startswith("#") or stripped == "---":
             continue
-        if raw[0] in " \t-":
-            if not in_core_block:
-                raise ValueError(f"line {number} is not 'key: value'")
+        indent = len(raw) - len(raw.lstrip())
+        if block_indent is not None and (
+            indent > block_indent or (indent == block_indent and stripped.startswith("-"))
+        ):
             continue
         line = stripped.split(" #", 1)[0].strip()
         key, separator, value = line.partition(":")
@@ -240,7 +242,7 @@ def parse_marker(text: str) -> dict[str, str]:
         if key in values:
             raise ValueError(f"'{key}' is declared twice")
         values[key] = value
-        in_core_block = key in _CORE_MARKER_PROPERTIES
+        block_indent = indent if key in _CORE_MARKER_PROPERTIES else None
     unknown = sorted(set(values) - {"framework", "root"} - _CORE_MARKER_PROPERTIES)
     if unknown:
         raise ValueError(f"unknown properties: {', '.join(unknown)}")

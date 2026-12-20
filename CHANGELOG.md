@@ -12,17 +12,21 @@ GitHub pre-releases.
   workspace works on in the workspace marker (`.saf/workspace.yaml`, `codeRepositories`: slug,
   clone path relative to the workspace's Git top-level, `governed: false`, the framework agents
   that may write it). Function 8 admits a write whose real path lies in such a clone only from
-  a worker session of an in-flight step and only for a listed writer, never under `.git` or
-  through a link that leaves the clone or enters the workspace; it claims no lock, and the
+  a worker session of an in-flight step and only for a listed writer, never in a `.git`
+  (any case, any depth, or the clone's Git directory by file identity), through a link that
+  leaves the clone or enters the workspace, or into a file with another hard link; a `#` is
+  part of the file name there, not a property. It claims no lock, and the
   decision is journaled with the repository's slug (`authorization.repository`). Function 9
   leaves those paths out of the set: the harness neither validates, commits nor reverts them.
   Every other path outside the workspace stays denied. On GitHub Copilot, a `create` allowed
   in a code repository gets its missing parent folders like a workspace one. Claude Code
   still writes outside the session's folder only in a folder it was given (`--add-dir`, or
   `permissions.additionalDirectories`).
-- The marker is now read from `HEAD` and validated against its contract by the core at
-  initialization: a marker with a property its contract does not declare fails every call.
-  A clone missing from its path does not: the write there is denied, nothing else.
+- A marker that names `codeRepositories` is read from `HEAD` and validated against its
+  contract by the core at initialization: a property its contract does not declare, a clone
+  path with a root or a drive, or two clones that are one folder or nested fail every call. A
+  clone missing from its path does not: the write there is denied, nothing else. A marker
+  without `codeRepositories` is read by the launcher alone, as before.
 
 ## v1.0.0-alpha.5
 

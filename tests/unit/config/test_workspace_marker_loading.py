@@ -61,6 +61,19 @@ class TestWorkspaceMarkerLoading:
 
         assert config_loader.load_workspace_marker(framework_root).code_repositories == ()
 
+    @pytest.mark.parametrize(
+        "text",
+        ["framework: on\nroot: 2024\n", "framework:\tpoesis-saf\nroot: organization\n"],
+        ids=["values-yaml-types", "a-tab"],
+    )
+    def test_a_marker_that_never_names_code_repositories_is_not_read_further(
+        self, config_loader, framework_root: Path, committed, text: str
+    ) -> None:
+        """The launcher reads its slugs as before; the core does not parse it again."""
+        committed(text)
+
+        assert config_loader.load_workspace_marker(framework_root).code_repositories == ()
+
     def test_loads_each_attached_repository_beside_the_workspace(
         self, config_loader, framework_root: Path, committed
     ) -> None:
@@ -117,8 +130,28 @@ class TestWorkspaceMarkerLoading:
 
     @pytest.mark.parametrize(
         "path",
-        [".", "code/frontend", "..", "../workspace/code", "/srv/frontend", "..\\\\frontend"],
-        ids=["the-workspace", "inside", "around", "inside-by-dots", "absolute", "backslash"],
+        [
+            ".",
+            "code/frontend",
+            "..",
+            "../workspace/code",
+            "/srv/frontend",
+            "..\\\\frontend",
+            "C:/srv/frontend",
+            "C:frontend",
+            "//server/share/frontend",
+        ],
+        ids=[
+            "the-workspace",
+            "inside",
+            "around",
+            "inside-by-dots",
+            "absolute",
+            "backslash",
+            "a-drive",
+            "a-drive-relative",
+            "a-share",
+        ],
     )
     def test_refuses_a_clone_path_in_or_around_the_workspace(
         self, config_loader, framework_root: Path, committed, path: str
@@ -126,6 +159,19 @@ class TestWorkspaceMarkerLoading:
         committed(_marker(_repository(path=f'"{path}"')))
 
         with pytest.raises(ConfigurationError, match="outside the workspace"):
+            config_loader.load_workspace_marker(framework_root)
+
+    @pytest.mark.parametrize(
+        "second", ["../frontend", "../frontend/packages/ui", "../frontend/./"],
+        ids=["the-same", "nested", "the-same-by-dots"],
+    )
+    def test_refuses_two_clones_that_overlap(
+        self, config_loader, framework_root: Path, committed, second: str
+    ) -> None:
+        """A path there would belong to both repositories, under two lists of writers."""
+        committed(_marker(_repository(), _repository("frontend-ui", second)))
+
+        with pytest.raises(ConfigurationError, match="same folder, or one lies inside"):
             config_loader.load_workspace_marker(framework_root)
 
     def test_reads_the_marker_committed_in_head_not_the_working_tree(

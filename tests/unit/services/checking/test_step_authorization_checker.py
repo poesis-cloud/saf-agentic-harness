@@ -872,6 +872,23 @@ class TestAttachedCodeRepository:
         assert "'.git' directory" in into_git.authorization.failure_message
         assert "no clone" in no_clone.authorization.failure_message
 
+    def test_a_hash_in_a_code_path_is_part_of_the_file_name(
+        self, log_store, access_control_list, workspace_layout, artifact_store, code_clone, tmp_path
+    ) -> None:
+        """`notes#1` is the file written, not `notes` with a property: its link is followed."""
+        _open_session(log_store)
+        checker = _code_checker(
+            log_store, access_control_list, workspace_layout, artifact_store, code_clone
+        )
+        outside = tmp_path / "outside.txt"
+        outside.write_text("x", encoding="utf-8")
+        (code_clone / "notes#1").symlink_to(outside)
+
+        report = self._authorize(checker, code_clone / "notes#1", action="update")
+
+        assert report.outcome.status == "denied"
+        assert "leaves its clone" in report.authorization.failure_message
+
     def test_a_path_outside_the_workspace_and_every_repository_stays_unresolvable(
         self, log_store, access_control_list, workspace_layout, artifact_store, code_clone
     ) -> None:

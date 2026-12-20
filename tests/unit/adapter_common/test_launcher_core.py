@@ -126,11 +126,19 @@ def test_attached_code_repositories_are_left_to_the_core(repositories: str) -> N
     assert not contract_validator().validate_instance(MARKER_CONTRACT, yaml.safe_load(text))
 
 
-def test_an_indented_line_outside_the_code_repositories_block_is_refused() -> None:
-    with pytest.raises(ValueError, match="line 2"):
+def test_a_line_outside_the_code_repositories_block_is_read_as_before() -> None:
+    with pytest.raises(ValueError, match="unknown properties: extra"):
         core.parse_marker("framework: poesis-saf\n  extra: x\nroot: portfolio\n")
     with pytest.raises(ValueError, match="line 4"):
         core.parse_marker("framework: a\nroot: b\nextra:\n  - c\n")
+    assert core.parse_marker("  framework: a\n  root: b\n") == {"framework": "a", "root": "b"}
+
+
+def test_the_block_ends_at_the_next_key_of_its_indentation() -> None:
+    """A key after the block is read, even in a marker indented as a whole."""
+    text = "  framework: a\n  codeRepositories:\n    - slug: x\n      path: ../x\n  root: b\n"
+
+    assert core.parse_marker(text) == {"framework": "a", "root": "b"}
 
 
 def test_a_duplicated_or_malformed_line_is_refused() -> None:

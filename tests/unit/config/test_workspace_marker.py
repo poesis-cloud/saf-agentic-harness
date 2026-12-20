@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from config import CodeRepository, WorkspaceMarker
+from config.workspace_marker import _is_in_git_dir
 
 
 def _git_init(folder: Path) -> Path:
@@ -122,3 +123,44 @@ class TestWorkspaceMarker:
         failure = marker.find_containment_failure(repository, clone.joinpath(*parts))
 
         assert failure is not None and "'.git' directory" in failure
+
+    @pytest.mark.parametrize(
+        "parts",
+        [(".GIT", "config"), ("vendor", "lib", ".git", "hooks", "pre-commit"), ("src", ".Git")],
+        ids=["another-case", "nested-repository", "a-git-file"],
+    )
+    def test_refuses_a_git_component_in_any_case_at_any_depth(
+        self, workspace, clone, parts
+    ) -> None:
+        """Git itself never tracks a `.git` component, at any depth, in any case."""
+        repository = _repository(clone)
+        marker = WorkspaceMarker(workspace, (repository,))
+
+        failure = marker.find_containment_failure(repository, clone.joinpath(*parts))
+
+        assert failure is not None and "'.git' directory" in failure
+
+    @pytest.mark.skipif(
+        os.path.normcase("A") == "A" and os.uname().sysname != "Darwin",
+        reason="needs a case-insensitive file system to name `.git` otherwise",
+    )
+    def test_finds_the_git_directory_under_another_name_by_file_identity(self, clone) -> None:
+        """Not by its name: the same folder reached as `.GIT` on a case-insensitive system."""
+        alias = clone / ".GIT" / "hooks" / "pre-commit"
+
+        assert _is_in_git_dir(Path(os.path.realpath(clone)), alias)
+        assert not _is_in_git_dir(Path(os.path.realpath(clone)), clone / "src" / "a.ts")
+
+    def test_refuses_a_file_with_another_hard_link(self, tmp_path, workspace, clone) -> None:
+        """A write there would change the linked file outside the clone."""
+        outside = tmp_path / "outside.txt"
+        outside.write_text("x", encoding="utf-8")
+        os.link(outside, clone / "shared.txt")
+        (clone / "own.txt").write_text("x", encoding="utf-8")
+        repository = _repository(clone)
+        marker = WorkspaceMarker(workspace, (repository,))
+
+        failure = marker.find_containment_failure(repository, clone / "shared.txt")
+
+        assert failure is not None and "other hard links" in failure
+        assert marker.find_containment_failure(repository, clone / "own.txt") is None

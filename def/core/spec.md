@@ -1504,9 +1504,13 @@ Residual cleanup is C6's detect-and-remediate plane.
      ref exists (invariant 7), and only for an actor the repository names among its
      `writers`. Any other write there is denied, an ordinary `denied` outcome whose
      `failureMessage` names the repository and the cause.
-   - A path under the clone's `.git`, or whose real path — of the target, or of its nearest
-     existing parent for a new file — leaves the clone's real top-level or enters the
-     workspace (a symbolic link on the way, `..`), is denied.
+   - A path is denied whose real path — of the target, or of its nearest existing parent for
+     a new file — leaves the clone's real top-level or enters the workspace (a symbolic link
+     on the way, `..`); that has a `.git` component, in any case, or reaches the clone's Git
+     directory under another name (by file identity: a Windows short name or stream suffix);
+     or that is an existing file with another hard link, which a write would change outside
+     the clone. The path is taken as written: a `#` in it is part of a file name, not a
+     property (invariant 3).
    - A write is denied while no clone lies at the repository's `path` as the top-level of a
      Git repository: the clone is checked at write time, not at initialization, so that a
      member who has not cloned one repository still works in the workspace and the others.
@@ -2547,9 +2551,12 @@ beside the `ConfigLoader` that builds it):
 The workspace marker is the team's, not the framework's: it lies in the workspace, committed
 and reviewed with it. The harness reads it from `HEAD` at initialization and validates it fail
 fast like any other source: each code repository's slug is unique and differs from the
-marker's `root` and from `logs`; its `path` is relative, and the folder it names is neither the
-workspace nor inside it nor around it; every `writers` entry names an agent of the framework.
-Whether a clone lies there is checked at write time (function 8, invariant 9).
+marker's `root` and from `logs`; its `path` is relative, with no root or drive in POSIX or
+Windows form, and the folder it names is neither the workspace nor inside it nor around it;
+no two clones are the same folder or one inside the other; every `writers` entry names an
+agent of the framework. Whether a clone lies there is checked at write time (function 8,
+invariant 9). A marker that never names `codeRepositories` attaches nothing and is not read
+further: the launcher's reading of `framework` and `root` stays the only one, as before.
 
 The framework's **layout is environment, not file configuration**: the framework declares WHERE
 its pieces live via environment variables, loaded from a `.env` file at the framework root

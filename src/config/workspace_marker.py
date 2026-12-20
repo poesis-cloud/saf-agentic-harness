@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,8 +39,11 @@ class WorkspaceMarker:
 
         Invariant 9: the clone must exist as the top-level of a Git repository; the
         real path — of the target, or of its nearest existing parent for a new file —
-        must stay under the clone's real top-level, out of its `.git` and out of the
-        workspace (a symbolic link on the way, `..`).
+        must stay under the clone's real top-level, out of the workspace (a symbolic link
+        on the way, `..`) and out of any `.git` (a component of that name in any case, or
+        the clone's Git directory reached under another name, by file identity); and an
+        existing file must have no other hard link, which a write would change outside the
+        clone.
         """
         clone = Path(os.path.realpath(repository.clone_dir))
         if not clone.is_dir() or not _is_git_top_level(clone):
@@ -60,12 +64,42 @@ class WorkspaceMarker:
                 f"code repository '{repository.slug}': the real path of "
                 f"'{path.as_posix()}' lies in the workspace"
             )
-        if [part.lower() for part in real.relative_to(clone).parts[:1]] == [_GIT_DIR]:
+        if any(part.lower() == _GIT_DIR for part in real.relative_to(clone).parts) or (
+            _is_in_git_dir(clone, real)
+        ):
             return (
-                f"code repository '{repository.slug}': '{path.as_posix()}' lies in its "
+                f"code repository '{repository.slug}': '{path.as_posix()}' lies in a "
                 f"'{_GIT_DIR}' directory, which no agent writes"
             )
+        if _has_other_hard_links(real):
+            return (
+                f"code repository '{repository.slug}': '{path.as_posix()}' has other hard "
+                f"links, so a write there would change a file outside its clone"
+            )
         return None
+
+
+def _is_in_git_dir(clone: Path, real: Path) -> bool:
+    """Whether `real`, or an existing folder above it in the clone, IS the clone's `.git`
+    under another name (a case, a Windows short name or stream suffix): by file identity."""
+    git_dir = clone / _GIT_DIR
+    if not git_dir.exists():
+        return False
+    for candidate in (real, *real.parents):
+        if candidate == clone:
+            return False
+        if candidate.exists() and os.path.samefile(candidate, git_dir):
+            return True
+    return False
+
+
+def _has_other_hard_links(real: Path) -> bool:
+    """Whether `real` is an existing file that shares its content with another path."""
+    try:
+        status = os.stat(real)
+    except OSError:  # no file there yet: a new file shares nothing
+        return False
+    return stat.S_ISREG(status.st_mode) and status.st_nlink > 1
 
 
 def _is_git_top_level(folder: Path) -> bool:

@@ -94,14 +94,15 @@ class StepAuthorizationChecker(CheckingService):
         artifact_path: Path = request["artifact_path"]
         action: str = request["action"]
         actor = self._find_registered_actor(log)
+        # A code path is a file name as written: `#` names no property there (invariant 3).
         repository = (
             None
             if self._workspace_marker is None
-            else self._workspace_marker.locate(_strip_fragment(artifact_path))
+            else self._workspace_marker.locate(artifact_path)
         )
         if repository is not None:
             resource, failure_message = None, self._decide_code_write(
-                repository, actor, _strip_fragment(artifact_path), log
+                repository, actor, artifact_path, log
             )
         else:
             resource, failure_message = self._decide_authorization(

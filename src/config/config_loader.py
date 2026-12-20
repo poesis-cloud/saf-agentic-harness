@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import Any, Iterator, Mapping, Sequence
 
@@ -50,6 +50,7 @@ _HARNESS_CONTRACT = "gsmarc://saf/contracts/conf/framework/harness.conf/v1"
 _WORKSPACE_MARKER_CONTRACT = "gsmarc://saf/contracts/conf/workspace-marker/v1"
 _WORKSPACE_MARKER_PATH = ".saf/workspace.yaml"
 _RESERVED_REPOSITORY_SLUGS = frozenset({"logs"})
+_CODE_REPOSITORIES_KEY = "codeRepositories"
 
 _FRAMEWORK_DIR_KEY = "FRAMEWORK_DIR"
 _REQUIRED_LAYOUT_KEYS = (
@@ -144,6 +145,24 @@ def _read_committed_marker(workspace_dir: Path) -> tuple[Path, str] | None:
         return None
     top = git("rev-parse", "--show-toplevel", cwd=workspace_dir)
     return None if not top or not top.strip() else (Path(top.strip()), text)
+
+
+def _require_separate_clones(repositories: Sequence[CodeRepository], source: str) -> None:
+    """Refuse two attached repositories whose clones are one folder, or one inside the other:
+    a path there would belong to both, under two lists of writers."""
+    reals = [
+        (repository.slug, Path(os.path.realpath(repository.clone_dir)))
+        for repository in repositories
+    ]
+    for index, (slug, real) in enumerate(reals):
+        for other_slug, other in reals[index + 1 :]:
+            if real == other or real in other.parents or other in real.parents:
+                raise ConfigurationError(
+                    "invalid-workspace-marker",
+                    f"Workspace marker '{source}': the clones of code repositories '{slug}' "
+                    f"and '{other_slug}' are the same folder, or one lies inside the other.",
+                    False,
+                )
 
 
 def _has_cycle(edges: Mapping[str, tuple[str, ...]]) -> bool:
@@ -307,14 +326,16 @@ class ConfigLoader:
 
         Spec (Configuration plane): the marker is the team's source, read from the
         workspace's `HEAD` and validated fail fast — each repository's slug unique,
-        neither the marker's `root` nor `logs`, its clone path outside the workspace. A
-        workspace with no committed marker attaches nothing. Whether a clone exists is
-        the write's question (function 8, invariant 9), never the load's: a member
-        without it still runs every other function.
+        neither the marker's `root` nor `logs`, its clone path relative and outside the
+        workspace, no clone the same as another's or nested in it. A workspace with no
+        committed marker, or whose marker never names `codeRepositories`, attaches
+        nothing, and its marker stays the launcher's alone, as before. Whether a clone
+        exists is the write's question (function 8, invariant 9), never the load's: a
+        member without it still runs every other function.
         """
         workspace_dir = self.load_framework_layout(framework_root).workspace_dir
         located = _read_committed_marker(workspace_dir)
-        if located is None:
+        if located is None or _CODE_REPOSITORIES_KEY not in located[1]:
             return WorkspaceMarker(workspace_dir=workspace_dir)
         top_level, text = located
         source = f"{top_level / _WORKSPACE_MARKER_PATH} (HEAD)"
@@ -336,7 +357,7 @@ class ConfigLoader:
             )
         repositories = tuple(
             self._build_code_repository(entry, data["root"], top_level, source)
-            for entry in data.get("codeRepositories", ())
+            for entry in data.get(_CODE_REPOSITORIES_KEY, ())
         )
         slugs = [repository.slug for repository in repositories]
         duplicated = sorted({slug for slug in slugs if slugs.count(slug) > 1})
@@ -347,6 +368,7 @@ class ConfigLoader:
                 f"'{duplicated[0]}' more than once.",
                 False,
             )
+        _require_separate_clones(repositories, source)
         return WorkspaceMarker(workspace_dir=workspace_dir, code_repositories=repositories)
 
     def _build_code_repository(
@@ -366,7 +388,9 @@ class ConfigLoader:
         workspace = Path(os.path.realpath(top_level))
         real_clone = Path(os.path.realpath(clone_dir))
         if (
-            declared.is_absolute()
+            # A root or a drive on any OS (`/x`, `C:x`, `//server/share`) is no relative path.
+            PurePosixPath(entry["path"]).is_absolute()
+            or PureWindowsPath(entry["path"]).anchor
             or "\\" in entry["path"]
             or real_clone == workspace
             or workspace in real_clone.parents
