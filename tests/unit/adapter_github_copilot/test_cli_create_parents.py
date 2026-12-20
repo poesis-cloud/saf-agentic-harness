@@ -134,12 +134,11 @@ def _allowed_in_code_repository(target: Path) -> dict[str, Any]:
     )
 
 
-def test_a_create_allowed_in_a_code_repository_gets_its_missing_folders(
-    tmp_path, binding
-) -> None:
+def test_a_create_allowed_in_a_code_repository_gets_no_folder(tmp_path, binding) -> None:
     """Core spec, function 8, invariant 9: the harness allowed this target outside the
-    workspace in an attached code repository, so its folders are created below the
-    nearest existing one — folders only."""
+    workspace in an attached code repository; its missing folders are the host's to make
+    — the adapter makes folders in the workspace only, so a link swapped in the clone
+    after the decision cannot lead a folder outside it."""
     rig, workspace = _rig(tmp_path, binding)
     clone = tmp_path / "frontend"
     clone.mkdir()
@@ -150,23 +149,7 @@ def test_a_create_allowed_in_a_code_repository_gets_its_missing_folders(
 
     (inquiry,) = rig.runner.inquiries("check-step-authorization")
     assert inquiry["artifactPath"] == target.as_posix()
-    assert target.parent.is_dir()
-    assert not target.exists()
-    assert sorted(path.name for path in clone.rglob("*")) == ["maps", "src"]
-
-
-def test_a_create_allowed_outside_the_workspace_naming_no_repository_gets_no_folder(
-    tmp_path, binding
-) -> None:
-    """Only an allow that names an attached code repository reaches outside."""
-    rig, workspace = _rig(tmp_path, binding)
-    target = tmp_path / "frontend" / "src" / "map.ts"
-    report = _allowed_in_code_repository(target)
-    del report["authorization"]["repository"]
-    rig.runner.script["check-step-authorization"] = report
-
-    assert rig.fire("preToolUse", _pre(workspace, _create(target))) is None
-    assert not (tmp_path / "frontend").exists()
+    assert list(clone.iterdir()) == []
 
 
 @pytest.mark.parametrize(

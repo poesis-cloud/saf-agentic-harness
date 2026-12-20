@@ -131,7 +131,13 @@ def _read_committed_marker(workspace_dir: Path) -> tuple[Path, str] | None:
     def git(*args: str, cwd: Path) -> str | None:
         try:
             completed = subprocess.run(
-                ("git", *args), cwd=cwd, text=True, capture_output=True, check=False
+                ("git", *args),
+                cwd=cwd,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                capture_output=True,
+                check=False,
             )
         except OSError:
             return None
@@ -145,6 +151,19 @@ def _read_committed_marker(workspace_dir: Path) -> tuple[Path, str] | None:
         return None
     top = git("rev-parse", "--show-toplevel", cwd=workspace_dir)
     return None if not top or not top.strip() else (Path(top.strip()), text)
+
+
+def _declares_code_repositories(text: str) -> bool:
+    """Whether a line of the marker is the `codeRepositories` key, by the launcher's key
+    rules (`parse_marker`): neither blank nor a comment, its key the text before `:`."""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, separator, _ = line.split(" #", 1)[0].partition(":")
+        if separator and key.strip() == _CODE_REPOSITORIES_KEY:
+            return True
+    return False
 
 
 def _require_separate_clones(repositories: Sequence[CodeRepository], source: str) -> None:
@@ -335,7 +354,7 @@ class ConfigLoader:
         """
         workspace_dir = self.load_framework_layout(framework_root).workspace_dir
         located = _read_committed_marker(workspace_dir)
-        if located is None or _CODE_REPOSITORIES_KEY not in located[1]:
+        if located is None or not _declares_code_repositories(located[1]):
             return WorkspaceMarker(workspace_dir=workspace_dir)
         top_level, text = located
         source = f"{top_level / _WORKSPACE_MARKER_PATH} (HEAD)"
@@ -383,26 +402,30 @@ class ConfigLoader:
                 f"(the workspace root '{root}', or 'logs').",
                 False,
             )
-        declared = Path(entry["path"])
-        clone_dir = Path(os.path.normpath(top_level / declared))
-        workspace = Path(os.path.realpath(top_level))
-        real_clone = Path(os.path.realpath(clone_dir))
+        declared: str = entry["path"]
+        refusal = ConfigurationError(
+            "invalid-workspace-marker",
+            f"Workspace marker '{source}': code repository '{slug}' must lie outside "
+            f"the workspace, at a path relative to its Git top-level with forward "
+            f"slashes, not '{declared}'.",
+            False,
+        )
+        # A root or a drive on any OS (`/x`, `C:x`, `//server/share`) is no relative path:
+        # refused by its text, before any file system access could reach a server.
         if (
-            # A root or a drive on any OS (`/x`, `C:x`, `//server/share`) is no relative path.
-            PurePosixPath(entry["path"]).is_absolute()
-            or PureWindowsPath(entry["path"]).anchor
-            or "\\" in entry["path"]
-            or real_clone == workspace
-            or workspace in real_clone.parents
-            or real_clone in workspace.parents
+            PurePosixPath(declared).is_absolute()
+            or PureWindowsPath(declared).anchor
+            or "\\" in declared
         ):
-            raise ConfigurationError(
-                "invalid-workspace-marker",
-                f"Workspace marker '{source}': code repository '{slug}' must lie outside "
-                f"the workspace, at a path relative to its Git top-level with forward "
-                f"slashes, not '{entry['path']}'.",
-                False,
-            )
+            raise refusal
+        workspace = Path(os.path.realpath(top_level))
+        clone_dir = Path(os.path.realpath(top_level / declared))
+        if (
+            clone_dir == workspace
+            or workspace in clone_dir.parents
+            or clone_dir in workspace.parents
+        ):
+            raise refusal
         return CodeRepository(
             slug=slug,
             clone_dir=clone_dir,

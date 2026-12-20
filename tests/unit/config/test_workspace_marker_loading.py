@@ -63,8 +63,12 @@ class TestWorkspaceMarkerLoading:
 
     @pytest.mark.parametrize(
         "text",
-        ["framework: on\nroot: 2024\n", "framework:\tpoesis-saf\nroot: organization\n"],
-        ids=["values-yaml-types", "a-tab"],
+        [
+            "framework: on\nroot: 2024\n",
+            "framework:\tpoesis-saf\nroot: organization\n",
+            "framework: on\n# codeRepositories planned\nroot: 2024 # codeRepositories: later\n",
+        ],
+        ids=["values-yaml-types", "a-tab", "comments-naming-it"],
     )
     def test_a_marker_that_never_names_code_repositories_is_not_read_further(
         self, config_loader, framework_root: Path, committed, text: str
@@ -160,6 +164,52 @@ class TestWorkspaceMarkerLoading:
 
         with pytest.raises(ConfigurationError, match="outside the workspace"):
             config_loader.load_workspace_marker(framework_root)
+
+    def test_refuses_a_rooted_path_before_any_file_system_access(
+        self, config_loader, framework_root: Path, committed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """On Windows, resolving `//server/share` would reach that server first."""
+        resolved: list[str] = []
+        realpath = config_loader_module.os.path.realpath
+        monkeypatch.setattr(
+            config_loader_module.os.path,
+            "realpath",
+            lambda path, *args, **kwargs: resolved.append(str(path)) or realpath(path, *args, **kwargs),
+        )
+        committed(_marker(_repository(path='"//server/share/frontend"')))
+
+        with pytest.raises(ConfigurationError, match="outside the workspace"):
+            config_loader.load_workspace_marker(framework_root)
+        assert not [path for path in resolved if "server" in path]
+
+    def test_resolves_a_dot_dot_after_a_link_as_the_file_system_does(
+        self, config_loader, framework_root: Path, committed
+    ) -> None:
+        """`../link/../frontend` with `link` -> `deep/inner` names `deep/frontend`."""
+        top_level = committed(_marker(_repository(path="../link/../frontend")))
+        inner = top_level.parent / "deep" / "inner"
+        inner.mkdir(parents=True)
+        (top_level.parent / "link").symlink_to(inner, target_is_directory=True)
+
+        (frontend,) = config_loader.load_workspace_marker(framework_root).code_repositories
+
+        assert frontend.clone_dir == top_level.parent / "deep" / "frontend"
+
+    def test_reads_git_answers_as_utf_8_on_every_os(
+        self, framework_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A non-UTF-8 locale (Windows) must not garble a clone path or fail the load."""
+        encodings: list[object] = []
+        run = config_loader_module.subprocess.run
+        monkeypatch.setattr(
+            config_loader_module.subprocess,
+            "run",
+            lambda *args, **kwargs: encodings.append(kwargs.get("encoding")) or run(*args, **kwargs),
+        )
+
+        config_loader_module._read_committed_marker(framework_root.parent / "workspace")
+
+        assert encodings and set(encodings) == {"utf-8"}
 
     @pytest.mark.parametrize(
         "second", ["../frontend", "../frontend/packages/ui", "../frontend/./"],

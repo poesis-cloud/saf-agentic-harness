@@ -13,10 +13,10 @@ class CodeRepository:
 
     Spec (Terminology, attached code repository; function 8, invariant 9): the team
     declares it in the workspace marker; the organization knows none of them. In this
-    version every attached repository is ungoverned. `clone_dir` is the absolute,
-    normalized path the marker's relative `path` names from the workspace's Git
-    top-level; the clone may be missing on a member's machine, which denies the writes
-    there, never the load.
+    version every attached repository is ungoverned. `clone_dir` is the real path the
+    marker's relative `path` names from the workspace's Git top-level, a `..` after a
+    symbolic link resolved as the file system does; the clone may be missing on a
+    member's machine, which denies the writes there, never the load.
     """
 
     slug: str

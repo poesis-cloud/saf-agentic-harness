@@ -1506,19 +1506,27 @@ Residual cleanup is C6's detect-and-remediate plane.
      `failureMessage` names the repository and the cause.
    - A path is denied whose real path — of the target, or of its nearest existing parent for
      a new file — leaves the clone's real top-level or enters the workspace (a symbolic link
-     on the way, `..`); that has a `.git` component, in any case, or reaches the clone's Git
-     directory under another name (by file identity: a Windows short name or stream suffix);
-     or that is an existing file with another hard link, which a write would change outside
-     the clone. The path is taken as written: a `#` in it is part of a file name, not a
-     property (invariant 3).
+     on the way, `..`); that has a `.git` component, as named or in its real path, in any
+     case or under an alias Git itself refuses to track (trailing dots or spaces, a stream
+     suffix, `git~1`); that lies in the clone's Git or common directory as Git names them (a
+     gitfile, a separate Git directory, a worktree), by path or by file identity (a case, a
+     Windows short name); or that is an existing file with another hard link, which a write
+     would change outside the clone. The path is taken as the tool names it, never
+     normalized: a `..` is the file system's, after the link before it; a `#` is part of a
+     file name, not a property (invariant 3); on POSIX a `\` is too.
    - A write is denied while no clone lies at the repository's `path` as the top-level of a
-     Git repository: the clone is checked at write time, not at initialization, so that a
-     member who has not cloned one repository still works in the workspace and the others.
+     Git repository, or while Git cannot name its directories: the clone is checked at write
+     time, not at initialization, so that a member who has not cloned one repository still
+     works in the workspace and the others.
    - An admitted write claims no artifact lock and is subject to no staging-baseline check:
      the harness neither commits nor reverts it (function 9, invariant 6), and two step
      instances may write the same file there. Its `allowed` report names the repository
      (`authorization.repository`) and carries no `resource`.
    - The decision is journaled like any other, with the repository's slug and the path.
+   - Only the write tools of a session the harness knows reach this invariant. A session the
+     adapter holds no record of runs no harness function (adapter specs, ungoverned
+     sessions), so its writes in a clone are neither decided nor journaled: a known limit of
+     this version.
    A path outside the workspace that lies in no attached repository stays unresolvable
    (invariant 4).
 
@@ -2552,7 +2560,9 @@ The workspace marker is the team's, not the framework's: it lies in the workspac
 and reviewed with it. The harness reads it from `HEAD` at initialization and validates it fail
 fast like any other source: each code repository's slug is unique and differs from the
 marker's `root` and from `logs`; its `path` is relative, with no root or drive in POSIX or
-Windows form, and the folder it names is neither the workspace nor inside it nor around it;
+Windows form — refused by its text, before any file system access — and the folder it names,
+resolved as the file system does (a `..` after a symbolic link follows the link), is neither
+the workspace nor inside it nor around it;
 no two clones are the same folder or one inside the other; every `writers` entry names an
 agent of the framework. Whether a clone lies there is checked at write time (function 8,
 invariant 9). A marker that never names `codeRepositories` attaches nothing and is not read

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from config import CodeRepository, WorkspaceMarker
-from config.workspace_marker import _is_in_git_dir
+from config.workspace_marker import _is_in_git_dirs
 
 
 def _git_init(folder: Path) -> Path:
@@ -140,16 +140,81 @@ class TestWorkspaceMarker:
 
         assert failure is not None and "'.git' directory" in failure
 
+    @pytest.mark.parametrize(
+        "parts",
+        [(".git.", "config"), ("vendor", ".git ", "config"), (".git::$DATA",), ("GIT~1", "x")],
+        ids=["trailing-dot", "trailing-space", "stream", "short-name"],
+    )
+    def test_refuses_the_names_windows_reads_as_git(self, workspace, clone, parts) -> None:
+        """The aliases Git itself refuses to track: on Windows they name `.git`."""
+        repository = _repository(clone)
+        marker = WorkspaceMarker(workspace, (repository,))
+
+        failure = marker.find_containment_failure(repository, clone.joinpath(*parts))
+
+        assert failure is not None and "'.git' directory" in failure
+
+    def test_refuses_a_git_component_a_link_resolves_away(self, workspace, clone) -> None:
+        """`vendor/.git` linked to a folder of the clone: the path as named holds `.git`."""
+        (clone / "meta").mkdir()
+        (clone / "vendor").mkdir()
+        os.symlink(clone / "meta", clone / "vendor" / ".git", target_is_directory=True)
+        repository = _repository(clone)
+        marker = WorkspaceMarker(workspace, (repository,))
+
+        failure = marker.find_containment_failure(repository, clone / "vendor" / ".git" / "config")
+
+        assert failure is not None and "'.git' directory" in failure
+        assert marker.find_containment_failure(repository, clone / "meta" / "notes.md") is None
+
+    @pytest.mark.parametrize("parts", [("metadata", "config"), ("metadata", "hooks", "pre-commit")])
+    def test_refuses_the_git_directory_a_gitfile_names(self, tmp_path, workspace, parts) -> None:
+        """`.git` is a file naming `metadata`: Git, not the name, says where its directory is."""
+        clone = tmp_path / "frontend"
+        clone.mkdir()
+        subprocess.run(
+            ("git", "init", "-q", "--separate-git-dir", str(clone / "metadata"), str(clone)),
+            check=True,
+        )
+        repository = _repository(clone)
+        marker = WorkspaceMarker(workspace, (repository,))
+
+        failure = marker.find_containment_failure(repository, clone.joinpath(*parts))
+
+        assert failure is not None and "Git directory" in failure
+        assert marker.find_containment_failure(repository, clone / "src" / "a.ts") is None
+
     @pytest.mark.skipif(
         os.path.normcase("A") == "A" and os.uname().sysname != "Darwin",
         reason="needs a case-insensitive file system to name `.git` otherwise",
     )
     def test_finds_the_git_directory_under_another_name_by_file_identity(self, clone) -> None:
         """Not by its name: the same folder reached as `.GIT` on a case-insensitive system."""
-        alias = clone / ".GIT" / "hooks" / "pre-commit"
+        real_clone = Path(os.path.realpath(clone))
+        git_dirs = (real_clone / ".git",)
+        alias = real_clone / ".GIT" / "hooks" / "pre-commit"
 
-        assert _is_in_git_dir(Path(os.path.realpath(clone)), alias)
-        assert not _is_in_git_dir(Path(os.path.realpath(clone)), clone / "src" / "a.ts")
+        assert _is_in_git_dirs(real_clone, alias, git_dirs)
+        assert not _is_in_git_dirs(real_clone, real_clone / "src" / "a.ts", git_dirs)
+
+    def test_reads_git_answers_as_utf_8_on_every_os(
+        self, workspace, clone, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A non-UTF-8 locale (Windows) must not garble the clone's path and deny it."""
+        import config.workspace_marker as workspace_marker_module
+
+        encodings: list[object] = []
+        run = workspace_marker_module.subprocess.run
+        monkeypatch.setattr(
+            workspace_marker_module.subprocess,
+            "run",
+            lambda *args, **kwargs: encodings.append(kwargs.get("encoding")) or run(*args, **kwargs),
+        )
+        repository = _repository(clone)
+
+        WorkspaceMarker(workspace, (repository,)).find_containment_failure(repository, clone / "a.ts")
+
+        assert encodings and set(encodings) == {"utf-8"}
 
     def test_refuses_a_file_with_another_hard_link(self, tmp_path, workspace, clone) -> None:
         """A write there would change the linked file outside the clone."""

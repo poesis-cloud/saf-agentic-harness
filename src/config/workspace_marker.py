@@ -40,13 +40,15 @@ class WorkspaceMarker:
         Invariant 9: the clone must exist as the top-level of a Git repository; the
         real path — of the target, or of its nearest existing parent for a new file —
         must stay under the clone's real top-level, out of the workspace (a symbolic link
-        on the way, `..`) and out of any `.git` (a component of that name in any case, or
-        the clone's Git directory reached under another name, by file identity); and an
-        existing file must have no other hard link, which a write would change outside the
-        clone.
+        on the way, `..`); a `.git` component — in the path as named or in its real path,
+        in any case or under an alias Git itself refuses to track — and the clone's Git and
+        common directories as Git names them (a gitfile, a separate Git directory, a
+        worktree), by path or by file identity, are never written; and an existing file
+        must have no other hard link, which a write would change outside the clone.
         """
         clone = Path(os.path.realpath(repository.clone_dir))
-        if not clone.is_dir() or not _is_git_top_level(clone):
+        git_dirs = _find_git_dirs(clone) if clone.is_dir() else None
+        if git_dirs is None:
             return (
                 f"code repository '{repository.slug}': no clone at "
                 f"'{repository.clone_dir.as_posix()}', the path its declaration names "
@@ -64,12 +66,15 @@ class WorkspaceMarker:
                 f"code repository '{repository.slug}': the real path of "
                 f"'{path.as_posix()}' lies in the workspace"
             )
-        if any(part.lower() == _GIT_DIR for part in real.relative_to(clone).parts) or (
-            _is_in_git_dir(clone, real)
+        if (
+            any(_is_dot_git(part) for part in path.parts)
+            or any(_is_dot_git(part) for part in real.relative_to(clone).parts)
+            or _is_in_git_dirs(clone, real, git_dirs)
         ):
             return (
                 f"code repository '{repository.slug}': '{path.as_posix()}' lies in a "
-                f"'{_GIT_DIR}' directory, which no agent writes"
+                f"'{_GIT_DIR}' directory or in its clone's Git directory, which no agent "
+                f"writes"
             )
         if _has_other_hard_links(real):
             return (
@@ -79,18 +84,61 @@ class WorkspaceMarker:
         return None
 
 
-def _is_in_git_dir(clone: Path, real: Path) -> bool:
-    """Whether `real`, or an existing folder above it in the clone, IS the clone's `.git`
-    under another name (a case, a Windows short name or stream suffix): by file identity."""
-    git_dir = clone / _GIT_DIR
-    if not git_dir.exists():
-        return False
+def _is_dot_git(name: str) -> bool:
+    """Whether a path component names `.git` as Git reads it: in any case, and with the
+    aliases Windows resolves to it (trailing dots or spaces, a `:` stream, the short name
+    `git~1`), which Git itself refuses to track (`core.protectNTFS`)."""
+    lowered = name.lower()
+    return lowered == "git~1" or lowered.split(":", 1)[0].rstrip(". ") == _GIT_DIR
+
+
+def _find_git_dirs(clone: Path) -> tuple[Path, ...] | None:
+    """The real Git and common directories of the clone, as Git names them, or `None` when
+    `clone` is not the top-level of a Git working tree or Git cannot say (fail closed)."""
+    try:
+        completed = subprocess.run(
+            ("git", "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"),
+            cwd=clone,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    lines = completed.stdout.splitlines()
+    if (
+        completed.returncode != 0
+        or len(lines) != 3
+        or Path(os.path.realpath(lines[0])) != clone
+    ):
+        return None
+    # `--git-common-dir` may answer relative to the working directory, here the clone.
+    return tuple(Path(os.path.realpath(clone / line)) for line in lines[1:])
+
+
+def _is_in_git_dirs(clone: Path, real: Path, git_dirs: tuple[Path, ...]) -> bool:
+    """Whether `real` lies in one of the clone's Git directories: by its path, or — for
+    `real` or an existing folder above it in the clone, reached under another name (a case,
+    a Windows short name) — by file identity."""
+    if any(real == git_dir or git_dir in real.parents for git_dir in git_dirs):
+        return True
+    existing = tuple(git_dir for git_dir in git_dirs if git_dir.exists())
     for candidate in (real, *real.parents):
         if candidate == clone:
             return False
-        if candidate.exists() and os.path.samefile(candidate, git_dir):
+        if candidate.exists() and any(_is_same(candidate, git_dir) for git_dir in existing):
             return True
     return False
+
+
+def _is_same(candidate: Path, git_dir: Path) -> bool:
+    """Whether two existing paths are the same file; an unreadable one counts as the same."""
+    try:
+        return os.path.samefile(candidate, git_dir)
+    except OSError:
+        return True
 
 
 def _has_other_hard_links(real: Path) -> bool:
@@ -100,22 +148,6 @@ def _has_other_hard_links(real: Path) -> bool:
     except OSError:  # no file there yet: a new file shares nothing
         return False
     return stat.S_ISREG(status.st_mode) and status.st_nlink > 1
-
-
-def _is_git_top_level(folder: Path) -> bool:
-    """Whether `folder` is the top-level of a Git working tree."""
-    try:
-        completed = subprocess.run(
-            ("git", "rev-parse", "--show-toplevel"),
-            cwd=folder,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-    except OSError:
-        return False
-    top = completed.stdout.strip()
-    return completed.returncode == 0 and bool(top) and Path(os.path.realpath(top)) == folder
 
 
 __all__ = ["WorkspaceMarker"]

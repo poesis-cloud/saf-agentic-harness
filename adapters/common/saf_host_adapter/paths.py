@@ -41,20 +41,28 @@ def _normalize(flavor: type[PurePath], raw: str) -> PurePath:
     return flavor(module.normpath(raw))
 
 
-def resolve_host_path(raw: str, cwd: str | None, workspace_dir: str = "") -> PurePath:
-    """Resolve a tool-argument path against the event's `cwd`, normalized for its flavor."""
+def _join_host_path(raw: str, cwd: str | None, workspace_dir: str = "") -> PurePath:
+    """A tool-argument path joined to the event's `cwd`, in its flavor, NOT normalized."""
     flavor = _flavor(raw, cwd or "", workspace_dir)
     candidate = flavor(raw)
     if not candidate.is_absolute() and cwd:
         candidate = flavor(cwd) / candidate
-    return _normalize(flavor, str(candidate))
+    return candidate
+
+
+def resolve_host_path(raw: str, cwd: str | None, workspace_dir: str = "") -> PurePath:
+    """Resolve a tool-argument path against the event's `cwd`, normalized for its flavor."""
+    joined = _join_host_path(raw, cwd, workspace_dir)
+    return _normalize(type(joined), str(joined))
 
 
 def relativize(raw: str, cwd: str | None, workspace_dir: str) -> str:
     """Answer the workspace-relative, forward-slash path, or the absolute host path.
 
-    A path outside the workspace keeps its absolute form (forward slashes): the harness,
-    not the adapter, decides what a write outside the governed tree means.
+    A path outside the workspace keeps its absolute form (forward slashes), joined to `cwd`
+    but never normalized: the harness, not the adapter, decides what a write outside the
+    governed tree means, and a `..` after a symbolic link is the filesystem's to resolve, so
+    the harness judges the path the tool will write (core spec, function 8, invariant 9).
     """
     resolved = resolve_host_path(raw, cwd, workspace_dir)
     flavor = type(resolved)
@@ -66,7 +74,7 @@ def relativize(raw: str, cwd: str | None, workspace_dir: str) -> str:
             relative = None
         if relative is not None and str(relative) not in ("", "."):
             return relative.as_posix()
-    return resolved.as_posix()
+    return _join_host_path(raw, cwd, workspace_dir).as_posix()
 
 
 def is_within(raw: str, cwd: str | None, workspace_dir: str) -> bool:

@@ -10,7 +10,7 @@
   "properties": {
     "artifactPath": {
       "$ref": "gsmarc://saf/contracts/artifact/v1#/$defs/artifactPath",
-      "description": "Workspace-relative path of the artifact being written, or the absolute path of a file in an attached code repository (function 8, invariant 9)."
+      "description": "Workspace-relative path of the artifact being written, or the absolute path of a file in an attached code repository, as the tool names it, never normalized (function 8, invariant 9)."
     },
     "action": {
       "$ref": "gsmarc://saf/contracts/conf/framework/access-control-list.conf/v1#/$defs/action",
