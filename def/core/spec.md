@@ -1527,6 +1527,13 @@ Residual cleanup is C6's detect-and-remediate plane.
      adapter holds no record of runs no harness function (adapter specs, ungoverned
      sessions), so its writes in a clone are neither decided nor journaled: a known limit of
      this version.
+   - The checks above are made, at best, on the path the write tool names: they are no
+     sandbox. The agent's shell is not guarded outside the workspace (adapter specs, I9), so
+     a link, an alias or a race it makes in a clone reaches past them. The harness's
+     guarantees stay on the workspace, which the core holds whatever lands there: only a
+     validated, mediated write is committed (C6), and a dirtied unclaimed path fails the
+     staging-baseline check (invariant 5). Checking each action by its effects is what will
+     bring a code repository's writes under the guarantee: a known limit of this version.
    A path outside the workspace that lies in no attached repository stays unresolvable
    (invariant 4).
 

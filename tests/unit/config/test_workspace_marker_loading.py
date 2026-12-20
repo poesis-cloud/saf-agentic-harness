@@ -6,6 +6,7 @@ committed text directly; one test reads it from a real commit.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -185,7 +186,9 @@ class TestWorkspaceMarkerLoading:
     def test_resolves_a_dot_dot_after_a_link_as_the_file_system_does(
         self, config_loader, framework_root: Path, committed
     ) -> None:
-        """`../link/../frontend` with `link` -> `deep/inner` names `deep/frontend`."""
+        """`../link/../frontend` with `link` -> `deep/inner`: the folder a write there
+        reaches. POSIX follows the link before `..` (`deep/frontend`); Windows resolves `..`
+        on the text before any link (`frontend`)."""
         top_level = committed(_marker(_repository(path="../link/../frontend")))
         inner = top_level.parent / "deep" / "inner"
         inner.mkdir(parents=True)
@@ -193,7 +196,8 @@ class TestWorkspaceMarkerLoading:
 
         (frontend,) = config_loader.load_workspace_marker(framework_root).code_repositories
 
-        assert frontend.clone_dir == top_level.parent / "deep" / "frontend"
+        reached = ("frontend",) if os.name == "nt" else ("deep", "frontend")
+        assert frontend.clone_dir == top_level.parent.joinpath(*reached)
 
     def test_reads_git_answers_as_utf_8_on_every_os(
         self, framework_root: Path, monkeypatch: pytest.MonkeyPatch

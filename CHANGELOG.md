@@ -23,8 +23,10 @@ GitHub pre-releases.
   leaves those paths out of the set: the harness neither validates, commits nor reverts them.
   Every other path outside the workspace stays denied. The adapters create no folder in a
   clone. Claude Code still writes outside the session's folder only in a folder it was given
-  (`--add-dir`, or `permissions.additionalDirectories`). Known limit: a session the adapter
-  holds no record of runs no harness function, so its writes in a clone are not decided.
+  (`--add-dir`, or `permissions.additionalDirectories`). Known limits: a session the adapter
+  holds no record of runs no harness function, so its writes in a clone are not decided; and
+  the clone checks are made, at best, on the path the write tool names, no sandbox (the
+  agent's shell is not guarded outside the workspace).
 - A marker that names `codeRepositories` is read from `HEAD` and validated against its
   contract by the core at initialization: a property its contract does not declare, a clone
   path with a root or a drive (refused by its text, before any file system access), or two

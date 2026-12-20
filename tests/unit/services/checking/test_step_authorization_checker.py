@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -866,7 +867,7 @@ class TestAttachedCodeRepository:
         )
 
         into_git = self._authorize(checker, code_clone / ".git" / "hooks" / "pre-commit")
-        subprocess.run(("rm", "-rf", str(code_clone / ".git")), check=True)
+        shutil.rmtree(code_clone / ".git")
         no_clone = self._authorize(checker, code_clone / "src" / "map.ts")
 
         assert "'.git' directory" in into_git.authorization.failure_message
