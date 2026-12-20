@@ -71,6 +71,15 @@ and implementation parts prescribe its realization.
   bytes simply stay in the working tree, outside workspace state. In the condition language
   (function 5, invariant 2), `workspace` names the artifact plane only; `workflows` and
   `steps` expose the log plane.
+- **Attached code repository** — a Git repository of code the team attaches to its workspace
+  in the workspace marker (`.saf/workspace.yaml`, `codeRepositories`): its slug, where its
+  clone lies relative to the workspace's Git top-level, and the framework agents that may
+  write it. The organization knows none of them. It is not part of the workspace: its files
+  are not artifacts, and its bytes are never workspace state (C0). In this version every
+  attached repository is **ungoverned**: function 8 admits the writes of the agents it names
+  there during an in-flight step instance and journals them (invariant 9); no schema, lock,
+  commit or promotion of the harness applies there, and the harness answers for nothing in it.
+  Its branch, its commits and its pull requests stay the team's.
 - **Artifact** — the framework's content: every business, governance, or orchestration
   deliverable persisted under the workspace state paths. Schema-bound (C5),
   valid-by-construction once persisted (C6), and the sole basis for every check the harness
@@ -1347,7 +1356,8 @@ live at the boundary. The same boundary also claims the written artifact instanc
 **artifact lock** for the acting step instance — refusing a write to an artifact instance
 another step instance holds — refuses a write to an unclaimed path whose staging baseline is
 not clean against `HEAD` (the commit gate's precondition, C6), and refuses any write made
-outside an in-flight step instance.
+outside an in-flight step instance. Outside the workspace, it admits only the writes the
+workspace marker allows into an attached code repository (invariant 9).
 
 **ACL design principles**
 
@@ -1453,7 +1463,8 @@ Residual cleanup is C6's detect-and-remediate plane.
    missing privilege, the unsupported `delete` (ACL principles, above), the unresolvable
    resource, the logs path (invariant 6), the unclean baseline (invariant 5), no step in
    flight (invariant 7), or the artifact lock another step instance holds (invariant 8).
-5. Paths outside the artifact layout are denied. A write to an **unclaimed** path — one with
+5. Paths outside the artifact layout are denied, except a path in an attached code repository
+   (invariant 9). A write to an **unclaimed** path — one with
    no artifact lock, or whose lock counts as released (invariant 8) — is denied unless its
    staging baseline is clean against `HEAD`: dirty tracked targets and pre-existing untracked
    targets do not execute. A path whose lock another step instance holds is denied by
@@ -1486,6 +1497,45 @@ Residual cleanup is C6's detect-and-remediate plane.
    instance and step. A claimed lock persists until its step instance is promoted, even if
    function 9 later reverts the write. Writes are therefore exclusive per artifact instance
    until promotion (see [Isolation level](#isolation-level)).
+9. **Attached code repositories.** A path whose real path lies under the real top-level of an
+   attached code repository's clone (workspace marker, `codeRepositories`) is resolved to that
+   repository, not to an artifact kind, and decided by this invariant alone:
+   - It is admitted only from a worker session of an in-flight step instance whose own step
+     ref exists (invariant 7), and only for an actor the repository names among its
+     `writers`. Any other write there is denied, an ordinary `denied` outcome whose
+     `failureMessage` names the repository and the cause.
+   - A path is denied whose real path — of the target, or of its nearest existing parent for
+     a new file — leaves the clone's real top-level or enters the workspace (a symbolic link
+     on the way, `..`); that has a `.git` component, as named or in its real path, in any
+     case or under an alias Git itself refuses to track (trailing dots or spaces, a stream
+     suffix, `git~1`); that lies in the clone's Git or common directory as Git names them (a
+     gitfile, a separate Git directory, a worktree), by path or by file identity (a case, a
+     Windows short name); or that is an existing file with another hard link, which a write
+     would change outside the clone. The path is taken as the tool names it, never
+     normalized: a `..` is the file system's, after the link before it; a `#` is part of a
+     file name, not a property (invariant 3); on POSIX a `\` is too.
+   - A write is denied while no clone lies at the repository's `path` as the top-level of a
+     Git repository, or while Git cannot name its directories: the clone is checked at write
+     time, not at initialization, so that a member who has not cloned one repository still
+     works in the workspace and the others.
+   - An admitted write claims no artifact lock and is subject to no staging-baseline check:
+     the harness neither commits nor reverts it (function 9, invariant 6), and two step
+     instances may write the same file there. Its `allowed` report names the repository
+     (`authorization.repository`) and carries no `resource`.
+   - The decision is journaled like any other, with the repository's slug and the path.
+   - Only the write tools of a session the harness knows reach this invariant. A session the
+     adapter holds no record of runs no harness function (adapter specs, ungoverned
+     sessions), so its writes in a clone are neither decided nor journaled: a known limit of
+     this version.
+   - The checks above are made, at best, on the path the write tool names: they are no
+     sandbox. The agent's shell is not guarded outside the workspace (adapter specs, I9), so
+     a link, an alias or a race it makes in a clone reaches past them. The harness's
+     guarantees stay on the workspace, which the core holds whatever lands there: only a
+     validated, mediated write is committed (C6), and a dirtied unclaimed path fails the
+     staging-baseline check (invariant 5). Checking each action by its effects is what will
+     bring a code repository's writes under the guarantee: a known limit of this version.
+   A path outside the workspace that lies in no attached repository stays unresolvable
+   (invariant 4).
 
 ### 9. check-step-artifact
 
@@ -1604,6 +1654,9 @@ Contract schemas — [contracts/api/check-step-artifact.input.schema.json](../..
    creates no commit — `valid` asserts validity, not that a commit occurred.
 5. A Git failure mid-commit or mid-discard is the uniform `system-error` (rule 1): the staged
    state is whatever the failure left — C6's detect-and-remediate plane owns residual cleanup.
+6. A path in an attached code repository (function 8, invariant 9) is not an artifact: it is
+   neither validated, committed, nor reverted, and it is left out of the set. A set of only
+   such paths reports `valid` with `commitId: null` and empty `committedPaths` (invariant 4).
 
 ### 10. check-step-postconditions
 
@@ -1981,7 +2034,9 @@ Workspace state is the union of:
   exempt from the commit gate and read directly from the working tree; the logs path is
   excluded from Git, so no commit ever picks them up.
 
-Both are first-class state for deterministic checks and replay.
+Both are first-class state for deterministic checks and replay. The files of an attached code
+repository (Terminology) are neither: no condition reads them, and no check of the harness
+covers them.
 
 #### C1 - Workspace-state scope
 
@@ -2506,6 +2561,19 @@ beside the `ConfigLoader` that builds it):
 | `conf/workspace.conf.yaml` | `conf/framework/workspace.conf.schema.json` | `WorkspaceLayout` |
 | `conf/workflows/*.workflow.conf.yaml` | `conf/framework/workflow.conf.schema.json` | `WorkflowCatalog` / `Workflow` / `Step` |
 | `conf/harness.conf.yaml` | `conf/framework/harness.conf.schema.json` | `HarnessRequirement` ([Harness compatibility](#harness-compatibility)) |
+| `.saf/workspace.yaml`, the workspace marker, committed in the workspace's `HEAD` | `conf/workspace-marker.schema.json` | `WorkspaceMarker` (its attached code repositories) |
+
+The workspace marker is the team's, not the framework's: it lies in the workspace, committed
+and reviewed with it. The harness reads it from `HEAD` at initialization and validates it fail
+fast like any other source: each code repository's slug is unique and differs from the
+marker's `root` and from `logs`; its `path` is relative, with no root or drive in POSIX or
+Windows form — refused by its text, before any file system access — and the folder it names,
+resolved as the file system does (a `..` after a symbolic link follows the link), is neither
+the workspace nor inside it nor around it;
+no two clones are the same folder or one inside the other; every `writers` entry names an
+agent of the framework. Whether a clone lies there is checked at write time (function 8,
+invariant 9). A marker that never names `codeRepositories` attaches nothing and is not read
+further: the launcher's reading of `framework` and `root` stays the only one, as before.
 
 The framework's **layout is environment, not file configuration**: the framework declares WHERE
 its pieces live via environment variables, loaded from a `.env` file at the framework root
@@ -2648,6 +2716,9 @@ What one step instance can observe of another, and what it is guaranteed:
   function 10; never the working tree.
 - **Agent reads** — free (C3): an agent reading the working tree may see another step
   instance's unaccepted bytes; harness checks never rely on what an agent read.
+- **Attached code repositories** — no isolation: no lock, no commit, no promotion (function 8,
+  invariant 9). Step instances that write the same file of one attached repository overwrite
+  each other; the team's branch per run and its review of the pull request own that.
 - **Residuals.**
   - Preconditions are checked at step start (function 5) and not re-checked at promotion —
     write skew, by design: they are Design-by-Contract entry conditions, and an invariant

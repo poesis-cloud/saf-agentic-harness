@@ -50,3 +50,20 @@ class TestAuthorization:
         )
 
         assert denied.to_dict()["failureMessage"] == "missing privilege: update epic"
+
+    def test_names_the_code_repository_of_an_allow_and_no_resource(self) -> None:
+        """Spec (function 8, invariant 9): a write in an attached code repository is
+        allowed naming the repository, and resolves to no resource."""
+        allowed = Authorization(
+            actor="software-engineer",
+            artifact_path="/work/frontend/src/map.spec.ts",
+            action="create",
+            repository="frontend",
+        )
+
+        assert allowed.to_dict() == {
+            "actor": "software-engineer",
+            "artifactPath": "/work/frontend/src/map.spec.ts",
+            "action": "create",
+            "repository": "frontend",
+        }

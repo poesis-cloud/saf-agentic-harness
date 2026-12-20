@@ -121,6 +121,37 @@ def test_no_folder_is_created_outside_the_workspace(tmp_path, binding) -> None:
     assert not (tmp_path / "elsewhere").exists()
 
 
+def _allowed_in_code_repository(target: Path) -> dict[str, Any]:
+    return build_report(
+        "check-step-authorization",
+        "allowed",
+        authorization={
+            "actor": "software-engineer",
+            "artifactPath": target.as_posix(),
+            "action": "create",
+            "repository": "frontend",
+        },
+    )
+
+
+def test_a_create_allowed_in_a_code_repository_gets_no_folder(tmp_path, binding) -> None:
+    """Core spec, function 8, invariant 9: the harness allowed this target outside the
+    workspace in an attached code repository; its missing folders are the host's to make
+    — the adapter makes folders in the workspace only, so a link swapped in the clone
+    after the decision cannot lead a folder outside it."""
+    rig, workspace = _rig(tmp_path, binding)
+    clone = tmp_path / "frontend"
+    clone.mkdir()
+    target = clone / "src" / "maps" / "map.spec.ts"
+    rig.runner.script["check-step-authorization"] = _allowed_in_code_repository(target)
+
+    assert rig.fire("preToolUse", _pre(workspace, _create(target))) is None
+
+    (inquiry,) = rig.runner.inquiries("check-step-authorization")
+    assert inquiry["artifactPath"] == target.as_posix()
+    assert list(clone.iterdir()) == []
+
+
 @pytest.mark.parametrize(
     "call",
     [

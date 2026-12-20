@@ -30,15 +30,24 @@
         },
         "authorization": {
           "$ref": "#/$defs/authorization",
-          "required": [
-            "resource"
-          ],
           "not": {
             "required": [
               "failureMessage"
             ]
           },
-          "description": "The authorization decision details. An allow is always a decision about a RESOLVED resource (invariant 2), so this branch requires it."
+          "description": "The authorization decision details. An allow is a decision about a RESOLVED resource (invariant 2), or about a path in an attached code repository (invariant 9), so this branch requires one of them.",
+          "anyOf": [
+            {
+              "required": [
+                "resource"
+              ]
+            },
+            {
+              "required": [
+                "repository"
+              ]
+            }
+          ]
         }
       }
     },
@@ -103,12 +112,17 @@
         },
         "resource": {
           "$ref": "gsmarc://saf/contracts/slugs/v1#/$defs/artifactSlug",
-          "description": "The artifact schema slug the privilege applies to — the resource under test, resolved from the write path (function 8, invariant 2). Absent on the denies whose very cause is that no resource resolves: the unresolvable path (invariant 4) and the logs path, for which the ACL vocabulary has no resource at all (invariant 6)."
+          "description": "The artifact schema slug the privilege applies to — the resource under test, resolved from the write path (function 8, invariant 2). Absent on the denies whose very cause is that no resource resolves: the unresolvable path (invariant 4) and the logs path, for which the ACL vocabulary has no resource at all (invariant 6), and a path in an attached code repository (invariant 9), which is no artifact."
         },
         "failureMessage": {
           "type": "string",
           "minLength": 1,
           "description": "Why authorization was denied."
+        },
+        "repository": {
+          "type": "string",
+          "pattern": "^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$",
+          "description": "The slug of the attached code repository the path lies in (function 8, invariant 9). Present only for such a path, which resolves to no artifact kind: no `resource` then."
         }
       },
       "unevaluatedProperties": false,

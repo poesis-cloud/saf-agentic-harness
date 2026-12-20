@@ -229,7 +229,8 @@ returns to the orchestrator.
   `end-session` (no harness session exists). A turn retries at its next prompt firing.
 - **Ungoverned sessions** are those with no record: title summarizers, any session in a folder
   without the orchestrators, and any non-orchestrator agent. Every tool call passes and no
-  harness function runs. The one exception is a harness command, which is denied with a
+  harness function runs — a write in an attached code repository too, which function 8 then
+  never decides (core spec, function 8, invariant 9: a known limit of this version). The one exception is a harness command, which is denied with a
   diagnosis ("is this an orchestrator agent, and is the folder trusted?") instead of failing
   obscurely inside the harness.
 
@@ -309,7 +310,10 @@ own permission flow still applies to what the harness lets through.
    other. Every call is decided. ANY denial denies the whole firing, and the reasons are joined.
 3. **H2:** `mode` in `asyncDispatchModes` → deny. Otherwise `check-step-preconditions`; `fail`
    → deny with the failing conditions.
-4. **H3:** extract `(path, action)` targets.
+4. **H3:** extract `(path, action)` targets. A target outside the workspace is passed as its
+   absolute path, joined to `cwd` and never normalized (a `..` after a symbolic link is the
+   file system's): `check-step-authorization` admits it only in an attached code repository
+   (core spec, function 8, invariant 9). The hook creates no folder there (below).
    - `create`/`edit` → `path`.
    - `str_replace_editor` → `path`, with the action refined by `command`; `view` is read-only.
    - `apply_patch` → the `*** Add/Update/Delete File:` and `*** Move to:` headers.
@@ -661,7 +665,9 @@ from the installation.
   root: portfolio                              # the workspace root: a top-level node slug of the framework's workspace layout
   ```
 
-  Both properties are required and no other property is allowed. The workspace
+  Both properties are required. The optional `codeRepositories` attaches code repositories
+  (core spec, Terminology: attached code repository): the launcher skips its block, and the
+  core validates the whole marker when it initializes. No other property is allowed. The workspace
   (`FRAMEWORK_WORKSPACE_DIR`) is that Git top-level. The framework root (`FRAMEWORK_DIR`) is
   the registered root of the plugin `framework` names. A `root` that is not a top-level node
   slug of the framework's `conf/workspace.conf.yaml` is a configuration error, and fails
@@ -772,7 +778,7 @@ committed.
 | H4 result channel | The harness answer reaches the agent as a hook DENIAL of its shell call. On the standalone CLI (1.0.105) the model receives the tool result `Denied by preToolUse hook: <reason>`, the reason verbatim; the app's wrapper is not byte-verified. A model may read "denied" as failure and retry. | The reason starts with `SAFe agentic harness RESULT` and says it is the successful answer; the injected hint and the org's orchestrator prose say the same. A re-issued request is answered again (resolve functions do not advance on their own), so a retry costs a turn but changes nothing. |
 | H4 on hook timeout | A timed-out `preToolUse` fails open, so the agent's own line would run in its shell. | That line has no `--session-id` and the agent shell has no `FRAMEWORK_DIR`: the harness refuses it at its exit plane (`FRAMEWORK_DIR is unset`, exit 2) and nothing is journaled. |
 | `apply_patch` | Offered instead of `create`/`edit` to GPT-5.x models only (CLI 1.0.105); `toolArgs` is the raw patch string. | Bound as a patch tool: every header target is authorized; an unparseable patch → deny. |
-| Missing parent folders | `create` refuses a missing parent folder; `edit` needs an existing file. | Host adaptation at H3: the hook creates the folders of an allowed `create` target inside the workspace (folders only, no commit). |
+| Missing parent folders | `create` refuses a missing parent folder; `edit` needs an existing file. | Host adaptation at H3: the hook creates the folders of an allowed `create` target inside the workspace (folders only, no commit). In an attached code repository it creates none: the actor makes them with its shell, which I9 guards in the workspace only. |
 | `task` `mode: background` | The step returns before it ends, so H6 cannot evaluate it. | Denied in governed sessions. |
 | H6 enforcement | `postToolUse` can only inform, not undo, a returned step. | The `additionalContext` directive to re-resolve. Future: `subagentStop` `decision: block` + `reason` can force the subagent to continue. |
 | `exec` entries | Observed executing in the standalone CLI (1.0.105, plugin `hooks.json`); not yet observed in the app. | `--hook-style shell` renders `powershell`/`bash` strings with the same arguments. |

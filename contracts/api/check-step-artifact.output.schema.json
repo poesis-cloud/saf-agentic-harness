@@ -31,7 +31,7 @@
             "null"
           ],
           "pattern": "^[0-9a-f]{40,64}$",
-          "description": "The Git object id of the one commit that committed the validated set onto the acting step instance's step ref, or null when nothing was committed (every path byte-identical to the step ref tip — function 9, invariant 4)."
+          "description": "The Git object id of the one commit that committed the validated set onto the acting step instance's step ref, or null when nothing was committed (every path byte-identical to the step ref tip — function 9, invariant 4 — or in an attached code repository — invariant 6)."
         },
         "committedPaths": {
           "type": "array",

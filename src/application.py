@@ -33,6 +33,7 @@ from config.framework_layout import FrameworkLayout
 from config.harness_requirement import HarnessRequirement
 from config.workflow_catalog import WorkflowCatalog
 from config.workspace_layout import WorkspaceLayout
+from config.workspace_marker import WorkspaceMarker
 from errors import ConfigurationError, InquiryError
 from harness_version import HARNESS_VERSION
 from services.checking.condition_evaluator import ConditionEvaluator
@@ -138,6 +139,23 @@ def _require_framework_agent(acl: AccessControlList, actor: str, workflow: str) 
             "list never declares.",
             False,
         )
+
+
+def _require_known_writers(acl: AccessControlList, marker: WorkspaceMarker) -> None:
+    """Enforce that every writer the marker names is an agent of the framework.
+
+    Spec (Configuration plane): the marker's `writers` are framework agents; a name the
+    access control list never declares would grant nobody, silently.
+    """
+    for repository in marker.code_repositories:
+        unknown = sorted(name for name in repository.writers if not acl.is_framework_agent(name))
+        if unknown:
+            raise ConfigurationError(
+                "unknown-actor",
+                f"Workspace marker: code repository '{repository.slug}' names writers the "
+                f"access control list never declares: {', '.join(unknown)}.",
+                False,
+            )
 
 
 def _require_refs_resolve(
@@ -267,8 +285,10 @@ class Application:
         acl = loader.load_access_control_list(framework_root)
         profiles = loader.load_model_profiles(framework_root)
         workspace_layout = loader.load_workspace_layout(framework_root)
+        workspace_marker = loader.load_workspace_marker(framework_root)
         catalog = loader.load_workflow_catalog(framework_root)
         _require_coherent_configuration(layout, acl, catalog)
+        _require_known_writers(acl, workspace_marker)
         artifact_schemas = _resolve_artifact_schemas(layout, workspace_layout, catalog)
 
         session_log_store = SessionLogStore(
@@ -311,12 +331,20 @@ class Application:
             ),
             CheckStepAuthorizationCommand(
                 StepAuthorizationChecker(
-                    session_log_store, acl, workspace_layout, artifact_store, clock
+                    session_log_store,
+                    acl,
+                    workspace_layout,
+                    artifact_store,
+                    clock,
+                    workspace_marker=workspace_marker,
                 ),
                 validator,
             ),
             CheckStepArtifactCommand(
-                StepArtifactChecker(session_log_store, artifact_store, clock), validator
+                StepArtifactChecker(
+                    session_log_store, artifact_store, clock, workspace_marker=workspace_marker
+                ),
+                validator,
             ),
             ResolveStepInstructionsCommand(
                 StepInstructionResolver(catalog, session_log_store, clock), validator

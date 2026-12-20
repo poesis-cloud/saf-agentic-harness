@@ -33,6 +33,20 @@ def test_posix_paths_relativize_against_a_posix_workspace() -> None:
     )
 
 
+def test_a_path_outside_the_workspace_is_passed_as_named() -> None:
+    """Core spec, function 8, invariant 9: a `..` after a symbolic link is the file system's
+    to resolve, so the harness judges the path the tool writes, never a normalized one."""
+    assert relativize("/srv/frontend/escape/../victim.ts", "/srv/fw", "/srv/fw/workspace") == (
+        "/srv/frontend/escape/../victim.ts"
+    )
+    assert relativize("../frontend/a.ts", "/srv/fw/workspace", "/srv/fw/workspace") == (
+        "/srv/fw/workspace/../frontend/a.ts"
+    )
+    assert relativize(r"C:\code\frontend\escape\..\victim.ts", CWD, WORKSPACE) == (
+        "C:/code/frontend/escape/../victim.ts"
+    )
+
+
 def test_a_backslash_name_under_a_posix_cwd_stays_one_literal_file_name() -> None:
     relative = relativize(r"a\b.md", "/srv/fw/workspace", "/srv/fw/workspace")
     assert relative == r"a\b.md"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from config.access_control_list import AccessControlList
 from config.artifact_node import ArtifactNode
+from config.code_repository import CodeRepository
 from config.config_loader import ConfigLoader
 from config.folder_node import FolderNode
 from config.framework_layout import FrameworkLayout
@@ -16,10 +17,12 @@ from config.step_condition import StepCondition
 from config.workflow import Workflow
 from config.workflow_catalog import WorkflowCatalog
 from config.workspace_layout import WorkspaceLayout
+from config.workspace_marker import WorkspaceMarker
 
 __all__ = [
     "AccessControlList",
     "ArtifactNode",
+    "CodeRepository",
     "ConfigLoader",
     "FolderNode",
     "FrameworkLayout",
@@ -32,4 +35,5 @@ __all__ = [
     "Workflow",
     "WorkflowCatalog",
     "WorkspaceLayout",
+    "WorkspaceMarker",
 ]

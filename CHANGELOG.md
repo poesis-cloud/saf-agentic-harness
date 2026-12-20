@@ -4,6 +4,37 @@ All notable changes to this project are documented here. Versions follow
 [SemVer](https://semver.org/); pre-release tags (`-alpha`, `-beta`, `-rc`) are published as
 GitHub pre-releases.
 
+## Unreleased
+
+### Features
+
+- **Attached code repositories, ungoverned.** A team attaches the code repositories its
+  workspace works on in the workspace marker (`.saf/workspace.yaml`, `codeRepositories`: slug,
+  clone path relative to the workspace's Git top-level, `governed: false`, the framework agents
+  that may write it). Function 8 admits a write whose real path lies in such a clone only from
+  a worker session of an in-flight step and only for a listed writer, never in a `.git`
+  (any case, any depth, as named or resolved, or a Windows alias Git refuses) or in the
+  clone's Git or common directory as Git names them (a gitfile, a separate Git directory),
+  through a link that leaves the clone or enters the workspace, or into a file with another
+  hard link. The adapters pass such a path as the tool names it, never normalized: a `..`
+  after a link is resolved by the file system, and a `#` (or, on POSIX, a `\`) is part of
+  the file name. It claims no lock, and the
+  decision is journaled with the repository's slug (`authorization.repository`). Function 9
+  leaves those paths out of the set: the harness neither validates, commits nor reverts them.
+  Every other path outside the workspace stays denied. The adapters create no folder in a
+  clone. Claude Code still writes outside the session's folder only in a folder it was given
+  (`--add-dir`, or `permissions.additionalDirectories`). Known limits: a session the adapter
+  holds no record of runs no harness function, so its writes in a clone are not decided; and
+  the clone checks are made, at best, on the path the write tool names, no sandbox (the
+  agent's shell is not guarded outside the workspace).
+- A marker that names `codeRepositories` is read from `HEAD` and validated against its
+  contract by the core at initialization: a property its contract does not declare, a clone
+  path with a root or a drive (refused by its text, before any file system access), or two
+  clones that are one folder or nested fail every call; a comment that mentions
+  `codeRepositories` declares nothing. A
+  clone missing from its path does not: the write there is denied, nothing else. A marker
+  without `codeRepositories` is read by the launcher alone, as before.
+
 ## v1.0.0-alpha.5
 
 ### Known issue

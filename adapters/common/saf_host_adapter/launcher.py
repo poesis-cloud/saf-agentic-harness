@@ -209,12 +209,28 @@ def find_marker_file(folder: Path) -> Path | None:
     return None
 
 
+# Marker properties the core reads and validates, never the launcher: their lines are skipped.
+_CORE_MARKER_PROPERTIES = frozenset({"codeRepositories"})
+
+
 def parse_marker(text: str) -> dict[str, str]:
-    """Read the marker's two slug properties (contracts/conf/workspace-marker.schema.json)."""
+    """Read the marker's two slug properties (contracts/conf/workspace-marker.schema.json).
+
+    `codeRepositories` (core spec, Terminology: attached code repository) is the core's: the
+    launcher skips its block, the lines indented deeper than its key or starting with `-` at
+    its indentation, and the core validates the whole marker at initialization. Every other
+    line is read as before.
+    """
     values: dict[str, str] = {}
+    block_indent: int | None = None  # the indentation of a core property's key, in its block
     for number, raw in enumerate(text.splitlines(), 1):
         stripped = raw.strip()
         if not stripped or stripped.startswith("#") or stripped == "---":
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        if block_indent is not None and (
+            indent > block_indent or (indent == block_indent and stripped.startswith("-"))
+        ):
             continue
         line = stripped.split(" #", 1)[0].strip()
         key, separator, value = line.partition(":")
@@ -226,9 +242,12 @@ def parse_marker(text: str) -> dict[str, str]:
         if key in values:
             raise ValueError(f"'{key}' is declared twice")
         values[key] = value
-    unknown = sorted(set(values) - {"framework", "root"})
+        block_indent = indent if key in _CORE_MARKER_PROPERTIES else None
+    unknown = sorted(set(values) - {"framework", "root"} - _CORE_MARKER_PROPERTIES)
     if unknown:
         raise ValueError(f"unknown properties: {', '.join(unknown)}")
+    for key in _CORE_MARKER_PROPERTIES:
+        values.pop(key, None)
     for key in ("framework", "root"):
         if key not in values:
             raise ValueError(f"'{key}' is required")

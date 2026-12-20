@@ -177,7 +177,9 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
   targeting it (by its path, or through a symbolic link resolved on disk), or a shell command
   that does not provably only read and either runs in the workspace (where a bare name such as
   `> new.md` lands in it) or names it, is denied with the remedy (select an orchestrator
-  agent). Workspace writes stay the steps' alone.
+  agent). Workspace writes stay the steps' alone. Such a session's write in an attached code
+  repository is not denied: function 8 never decides it (core spec, function 8, invariant 9:
+  a known limit of this version).
 
 ## Binding specifics
 
@@ -193,6 +195,14 @@ The adapter never edits an agent's command (no `updatedInput`) and never emits `
   is sampled again, and a changed action is authorized too (both must allow). The
   missing-folder adaptation of the shared core is harmless here (`Write` creates folders
   itself).
+- **Writes into an attached code repository.** The adapter passes a target outside the
+  workspace as its absolute path, joined to `cwd` and never normalized (a `..` after a
+  symbolic link is the file system's), and `check-step-authorization` decides (core spec,
+  function 8, invariant 9). Claude Code itself writes outside the session's folder only in a folder the
+  session was given (`--add-dir`, or `permissions.additionalDirectories` in the workspace's
+  `.claude/settings.json`): the harness neither grants nor checks that permission. H5 sends
+  such a target to `check-step-artifact` with the others; the harness leaves it out of the
+  set (function 9, invariant 6).
 - **H2 holds the dispatch to the resolved step.** The adapter keeps the step `resolve-step`
   last answered the session (H4): its actor, and a resolution id. While a step is in flight,
   a framework agent (`<plugin>:<agent>`) dispatched must be that actor, and one dispatch of a
