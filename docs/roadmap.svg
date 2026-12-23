@@ -14,6 +14,6 @@
 <text x="105.0" y="468" font-size="17" font-weight="700" fill="#0b1f2c">• ✓ LLM resolution</text>
 <text x="105.0" y="492" font-size="17" font-weight="700" fill="#0b1f2c">• ✓ Artifact validation</text>
 <text x="105.0" y="516" font-size="17" font-weight="700" fill="#0b1f2c">• ✓ Write authorization &amp; logging</text>
-<text x="105.0" y="540" font-size="17" font-weight="700" fill="#0b1f2c">• One commit per step</text>
-<text x="105.0" y="564" font-size="17" font-weight="700" fill="#0b1f2c">• Every action checked by its effec…</text>
+<text x="105.0" y="540" font-size="17" font-weight="700" fill="#0b1f2c">• Step transaction</text>
+<text x="105.0" y="564" font-size="17" font-weight="700" fill="#0b1f2c">• Action control</text>
 <line x1="60" y1="628" x2="940" y2="628" stroke="#d5e2eb"/><text x="60" y="656" font-size="12" fill="#5b6b78">POESIS / ROADMAP · generated from roadmap.yml and GitHub milestones</text></svg>
