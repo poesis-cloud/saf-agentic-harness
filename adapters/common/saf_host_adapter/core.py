@@ -187,6 +187,25 @@ _TOKEN_TRIM = "'\"();|&<>`"
 # A `<rev>:<path>` git object name (`HEAD:portfolio/x.md`): never a drive (`C:`), a variable
 # (`$env:TEMP`) or a URL.
 _GIT_REVISION_PATH = re.compile(r"^(?![A-Za-z]:)[^:/\\$]+:(?!//)(?P<path>.+)$")
+# Merged, closed or discarded output written as a whole word names no path (#70): `2>&1`,
+# `>&2`, `2>&-`, `2>/dev/null`, `&>/dev/null` in a POSIX shell; `2>$null`, `*>$null`, `2>&1`,
+# `*>&1` in PowerShell, where `*` is no glob. One digit only: bash reads `99999999999>x` as a
+# word, and PowerShell has the streams 1 to 6 and merges only into 1 (`7>$null` is `7`).
+_HARMLESS_REDIRECTION = {
+    False: re.compile(r"[0-9]?>&(?:[0-9]|-)|(?:[0-9]|&)?>>?/dev/null"),
+    True: re.compile(r"(?:[1-6]|\*)>&1|(?:[1-6]|\*)?>>?\$null", re.IGNORECASE),
+}
+# The rest of a command whose words the shell splits exactly where `str.split()` does: plain
+# words and simple control operators, between spaces, tabs or newlines. No quote, escape,
+# expansion (`~` included), glob, group, substitution, redirection, here-document, extglob
+# (`@( … )`) or PowerShell stop-parsing token (`--%`): any of them can make `2>&1` text
+# (`rm -- " 2>&1 "`), and the command is then read wholly as before. In PowerShell, `\` is a
+# path separator, and `@` and `,` build arrays.
+_PLAIN_WORDS = {
+    False: re.compile(r"[\w./:=+,@|&;\s-]*", re.ASCII),
+    True: re.compile(r"[\w./:=+|&;\\\s-]*", re.ASCII),
+}
+_SHELL_BLANKS = re.compile(r"[^\S \t\n]")  # `str.split()` splits on these, a shell does not
 
 # The deny reason is the ONLY preToolUse field the runtime shows the agent, so it carries the
 # harness's answer; these prefixes tell a result from a refusal of the request itself.
@@ -1086,10 +1105,20 @@ class Adapter:
         A relative path resolves against the event's `cwd`. A token is taken as a path when
         it has a separator or a leading `.`, when it exists, or when it follows `--`. A git
         `<rev>:<path>` object name counts as a path from the repository root: the workspace
-        when `cwd` is inside it.
+        when `cwd` is inside it. A whole-word redirection that merges, closes or discards
+        output (`2>&1`, `2>/dev/null`, `2>$null` in PowerShell) is no token, in a command whose
+        other words are plain (`_PLAIN_WORDS`).
         """
         pathspecs_only = False
-        for token in command.split():
+        windows = self._invocation.windows
+        tokens = command.split()
+        harmless = _HARMLESS_REDIRECTION[windows]
+        rest = " ".join(token for token in tokens if not harmless.fullmatch(token))
+        if _SHELL_BLANKS.search(command) or not _PLAIN_WORDS[windows].fullmatch(rest):
+            harmless = None  # the words are unsure: every token is read
+        for token in tokens:
+            if harmless is not None and harmless.fullmatch(token):
+                continue
             candidate = token.strip(_TOKEN_TRIM)
             if not candidate:
                 if any(separator in token for separator in ";|&"):

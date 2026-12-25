@@ -4,6 +4,23 @@ All notable changes to this project are documented here. Versions follow
 [SemVer](https://semver.org/); pre-release tags (`-alpha`, `-beta`, `-rc`) are published as
 GitHub pre-releases.
 
+## Unreleased
+
+### Shell guard (#70)
+
+- **Merged or discarded output is no workspace path.** Run from the workspace, the I9 shell
+  guard took `2>&1` after `--` and `2>/dev/null` for workspace paths, so a command naming
+  none was denied, for example a test run on a code repository
+  (`npm --prefix <clone> test -- --watch=false 2>&1 | tail -15`). A redirection written as
+  a whole word that merges, closes or discards output is now skipped: in a POSIX shell
+  `2>&1`, `>&2`, `2>&-`, `2>/dev/null`, `&>/dev/null`, in PowerShell `2>&1`, `*>&1`,
+  `2>$null`, `*>$null`, with a one-digit descriptor or stream. It is skipped only when the
+  rest of the command is plain words and the operators `|`, `&` and `;`: with a quote, an
+  escape, an expansion, a glob or an extglob, a group, another redirection, a here-document,
+  PowerShell's `--%` or an unusual blank, the command is read wholly as before, so the guard
+  allows nothing more than that.
+  In PowerShell, `/dev/null` stays an ordinary path.
+
 ## v1.0.0-alpha.5
 
 ### Known issue
