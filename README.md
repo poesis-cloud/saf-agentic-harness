@@ -51,8 +51,8 @@ supplied to it as environment-anchored paths (`FRAMEWORK_DIR`, `FRAMEWORK_WORKSP
 - [`saf-agentic-organization`](https://github.com/poesis-cloud/saf-agentic-organization) —
   the SAFe-shaped framework application (agents, skills, workflows, instructions, artifacts,
   templates) that embeds this harness.
-- [`saf-agentic-workspace`](https://github.com/poesis-cloud/saf-agentic-workspace) — the shared data
-  plane the harness reads, checks, and commits into.
+- The workspace — the team's own Git repositories, the data plane the harness reads, checks, and
+  commits into. It is not a product.
 
 ## Layout
 
