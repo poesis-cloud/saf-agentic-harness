@@ -1,13 +1,24 @@
 scope: product
 name: SAF Agentic Harness
 milestones:
-  - version: v1.0.0
+  - version: v1.0.0-alpha.6
     current: true
+    features:
+      - https://github.com/poesis-cloud/saf-agentic-harness/issues/27
+      - https://github.com/poesis-cloud/saf-agentic-harness/issues/54
+      - https://github.com/poesis-cloud/saf-agentic-harness/issues/62
+      - https://github.com/poesis-cloud/saf-agentic-harness/issues/65
+      - https://github.com/poesis-cloud/saf-agentic-harness/issues/66
+      - https://github.com/poesis-cloud/saf-agentic-harness/issues/67
+      - https://github.com/poesis-cloud/saf-agentic-harness/issues/69
+      - https://github.com/poesis-cloud/saf-agentic-harness/issues/73
+      - https://github.com/poesis-cloud/saf-agentic-harness/issues/78
+      - https://github.com/poesis-cloud/saf-agentic-harness/issues/79
+      - https://github.com/poesis-cloud/saf-agentic-harness/issues/81
+  - version: v1.0.0
     features:
       - https://github.com/poesis-cloud/saf-agentic-harness/issues/1
       - https://github.com/poesis-cloud/saf-agentic-harness/issues/2
       - https://github.com/poesis-cloud/saf-agentic-harness/issues/3
       - https://github.com/poesis-cloud/saf-agentic-harness/issues/4
       - https://github.com/poesis-cloud/saf-agentic-harness/issues/5
-      - https://github.com/poesis-cloud/saf-agentic-harness/issues/66
-      - https://github.com/poesis-cloud/saf-agentic-harness/issues/67
