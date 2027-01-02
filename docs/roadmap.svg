@@ -26,7 +26,7 @@
 <text x="485.0" y="540" font-size="17" font-weight="700" fill="#0b1f2c">• Action control</text>
 <text x="485.0" y="564" font-size="17" font-weight="700" fill="#0b1f2c">• Multi-run sessions</text>
 <text x="485.0" y="588" font-size="17" font-weight="700" fill="#0b1f2c">• Loose control</text>
-<text x="485.0" y="612" font-size="17" font-weight="700" fill="#0b1f2c">• Repositories resolution</text>
+<text x="485.0" y="612" font-size="17" font-weight="700" fill="#0b1f2c">• Workspace resolution</text>
 <text x="485.0" y="636" font-size="17" font-weight="700" fill="#0b1f2c">• Host agnosticism</text>
 <text x="485.0" y="660" font-size="17" font-weight="700" fill="#0b1f2c">• Run transaction</text>
 <text x="1010.0" y="230" font-size="20" font-weight="700" fill="#0b1f2c" text-anchor="middle">v1.0.0-beta.1</text>
